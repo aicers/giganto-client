@@ -1551,6 +1551,63 @@ impl ResponseRangeData for Icmp {
     }
 }
 
+/// A raw record for one ARP frame.
+///
+/// IP fields use `IpAddr` even though the intended producer supplies IPv4.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Arp {
+    /// Frame receipt time in nanoseconds, equal to the storage-key timestamp.
+    pub start_time: i64,
+    /// ARP operation: 1 for request, 2 for reply; other values are preserved.
+    pub op: u16,
+    /// Sender hardware address (SHA).
+    pub sender_mac: [u8; 6],
+    /// Sender protocol address (SPA).
+    pub sender_ip: IpAddr,
+    /// Target hardware address (THA).
+    pub target_mac: [u8; 6],
+    /// Target protocol address (TPA).
+    pub target_ip: IpAddr,
+    /// Outermost 802.1Q VLAN ID, or `None` for an untagged frame.
+    pub vlan: Option<u16>,
+    /// Enclosing Ethernet source MAC (inner source for DCE), or `None` without Ethernet.
+    pub eth_src_mac: Option<[u8; 6]>,
+    /// Enclosing Ethernet destination MAC (inner destination for DCE), or `None` without Ethernet.
+    pub eth_dst_mac: Option<[u8; 6]>,
+    /// Producer-supplied flag indicating whether the sender and target IPs are equal.
+    ///
+    /// Stored as supplied, without computation or validation by this crate.
+    pub gratuitous: bool,
+}
+
+impl Display for Arp {
+    fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            convert_time_format(self.start_time),
+            self.op,
+            display_mac(Some(&self.sender_mac)),
+            self.sender_ip,
+            display_mac(Some(&self.target_mac)),
+            self.target_ip,
+            self.vlan
+                .map_or_else(|| "-".to_string(), |vlan| vlan.to_string()),
+            display_mac(self.eth_src_mac.as_ref()),
+            display_mac(self.eth_dst_mac.as_ref()),
+            self.gratuitous,
+        )
+    }
+}
+
+impl ResponseRangeData for Arp {
+    fn response_data(&self, timestamp: i64, sensor: &str) -> Result<Vec<u8>, bincode::Error> {
+        let arp_csv = format!("{}\t{sensor}\t{self}", convert_time_format(timestamp));
+
+        bincode::serialize(&Some((timestamp, sensor, &arp_csv.as_bytes())))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt::Display;
@@ -3668,5 +3725,131 @@ mod tests {
         let fields = display_fields(&bootp);
         assert_eq!(fields.len(), 22);
         assert_placeholder_fields(&fields, &[19, 20, 21]);
+    }
+
+    fn arp_fixture() -> Arp {
+        Arp {
+            start_time: 1_000_000_001,
+            op: 1,
+            sender_mac: [0x00, 0x0a, 0xbc, 0xde, 0xf0, 0x12],
+            sender_ip: IpAddr::from([192, 0, 2, 1]),
+            target_mac: [0; 6],
+            target_ip: IpAddr::from([192, 0, 2, 2]),
+            vlan: None,
+            eth_src_mac: None,
+            eth_dst_mac: None,
+            gratuitous: false,
+        }
+    }
+
+    #[test]
+    fn test_arp_bincode_round_trip_and_field_order() {
+        let fixture = arp_fixture();
+        for op in [1, 2, u16::MAX] {
+            for vlan in [None, Some(0), Some(4094)] {
+                for eth_src_mac in [None, Some(fixture.sender_mac)] {
+                    for eth_dst_mac in [None, Some([0xff; 6])] {
+                        for gratuitous in [false, true] {
+                            let arp = Arp {
+                                op,
+                                vlan,
+                                eth_src_mac,
+                                eth_dst_mac,
+                                gratuitous,
+                                ..fixture.clone()
+                            };
+                            let bytes = bincode::serialize(&arp).unwrap();
+                            assert_eq!(bincode::deserialize::<Arp>(&bytes).unwrap(), arp);
+                            // A tuple independently pins the ten fields' serialized order.
+                            let fields = (
+                                arp.start_time,
+                                arp.op,
+                                arp.sender_mac,
+                                arp.sender_ip,
+                                arp.target_mac,
+                                arp.target_ip,
+                                arp.vlan,
+                                arp.eth_src_mac,
+                                arp.eth_dst_mac,
+                                arp.gratuitous,
+                            );
+                            assert_eq!(bytes, bincode::serialize(&fields).unwrap());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn arp_display_cases() -> [(Arp, &'static str); 4] {
+        let fixture = arp_fixture();
+        [
+            (
+                fixture.clone(),
+                concat!(
+                    "1970-01-01T00:00:01.000000001+00:00\t1\t00:0a:bc:de:f0:12\t",
+                    "192.0.2.1\t00:00:00:00:00:00\t192.0.2.2\t-\t-\t-\tfalse",
+                ),
+            ),
+            (
+                Arp {
+                    op: 2,
+                    target_mac: [0x10, 0x20, 0x30, 0xab, 0xcd, 0xef],
+                    target_ip: fixture.sender_ip,
+                    vlan: Some(4094),
+                    eth_src_mac: Some(fixture.sender_mac),
+                    eth_dst_mac: Some([0xff; 6]),
+                    gratuitous: true,
+                    ..fixture.clone()
+                },
+                concat!(
+                    "1970-01-01T00:00:01.000000001+00:00\t2\t00:0a:bc:de:f0:12\t",
+                    "192.0.2.1\t10:20:30:ab:cd:ef\t192.0.2.1\t4094\t",
+                    "00:0a:bc:de:f0:12\tff:ff:ff:ff:ff:ff\ttrue",
+                ),
+            ),
+            (
+                Arp {
+                    op: u16::MAX,
+                    sender_ip: "2001:db8::1".parse().unwrap(),
+                    target_ip: "2001:db8::2".parse().unwrap(),
+                    vlan: Some(0),
+                    eth_src_mac: Some([0; 6]),
+                    ..fixture.clone()
+                },
+                concat!(
+                    "1970-01-01T00:00:01.000000001+00:00\t65535\t00:0a:bc:de:f0:12\t",
+                    "2001:db8::1\t00:00:00:00:00:00\t2001:db8::2\t0\t",
+                    "00:00:00:00:00:00\t-\tfalse",
+                ),
+            ),
+            (
+                Arp {
+                    eth_dst_mac: Some([0xff; 6]),
+                    gratuitous: true, // Preserve the flag even when the IPs differ.
+                    ..fixture
+                },
+                concat!(
+                    "1970-01-01T00:00:01.000000001+00:00\t1\t00:0a:bc:de:f0:12\t",
+                    "192.0.2.1\t00:00:00:00:00:00\t192.0.2.2\t-\t-\t",
+                    "ff:ff:ff:ff:ff:ff\ttrue",
+                ),
+            ),
+        ]
+    }
+
+    #[test]
+    fn test_arp_display_and_response_data() {
+        for (arp, expected) in arp_display_cases() {
+            assert_eq!(arp.to_string(), expected);
+            assert_eq!(display_fields(&arp).len(), 10);
+            let response = assert_response_envelope(&arp, 2_000_000_002, "arp-sensor");
+            assert_eq!(
+                response,
+                format!("1970-01-01T00:00:02.000000002+00:00\tarp-sensor\t{expected}"),
+            );
+            let bytes = bincode::serialize(&arp).unwrap();
+            assert_eq!(bincode::deserialize::<Arp>(&bytes).unwrap(), arp);
+        }
     }
 }

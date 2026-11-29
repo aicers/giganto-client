@@ -53,6 +53,8 @@ pub enum RequestStreamRecord {
     // sysmon
     FileCreate = 31,
     FileDelete = 32,
+
+    Arp = 22,
 }
 
 impl RequestStreamRecord {
@@ -100,6 +102,7 @@ impl RequestStreamRecord {
             RequestStreamRecord::Icmp => Some(RawEventKind::Icmp),
             RequestStreamRecord::FileCreate => Some(RawEventKind::FileCreate),
             RequestStreamRecord::FileDelete => Some(RawEventKind::FileDelete),
+            RequestStreamRecord::Arp => Some(RawEventKind::Arp),
         }
     }
 }
@@ -334,8 +337,18 @@ fn test_node_stream_record_type() {
     );
     assert_eq!(RequestStreamRecord::FileDelete.to_string(), "file_delete");
 
+    assert_eq!(
+        RequestStreamRecord::Arp,
+        RequestStreamRecord::from_str("arp").unwrap(),
+    );
+    assert_eq!(RequestStreamRecord::Arp.to_string(), "arp");
+
     let all_request_stream_records = RequestStreamRecord::all();
-    assert_eq!(all_request_stream_records.len(), 24);
+    assert_eq!(all_request_stream_records.len(), 25);
+    assert_eq!(
+        all_request_stream_records.last(),
+        Some(&RequestStreamRecord::Arp)
+    );
     assert_eq!(
         all_request_stream_records.first(),
         Some(&RequestStreamRecord::Conn)
@@ -395,6 +408,7 @@ mod tests {
         assert!(all.contains(&RequestStreamRecord::Conn));
         assert!(all.contains(&RequestStreamRecord::Dns));
         assert!(all.contains(&RequestStreamRecord::FileCreate));
+        assert!(all.contains(&RequestStreamRecord::Arp));
     }
 
     #[test]
@@ -446,6 +460,7 @@ mod tests {
                 RequestStreamRecord::FileDelete,
                 Some(RawEventKind::FileDelete),
             ),
+            (RequestStreamRecord::Arp, Some(RawEventKind::Arp)),
         ];
 
         // Every variant must have exactly one expected entry, so a variant
@@ -468,5 +483,108 @@ mod tests {
         assert_eq!(u32::from(RawEventKind::FileCreate), 41);
         assert_eq!(u32::from(RequestStreamRecord::FileDelete), 32);
         assert_eq!(u32::from(RawEventKind::FileDelete), 53);
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn test_stream_request_wire_contract() {
+        // Literal bincode indices pin declaration order independently of numeric kinds.
+        let expected = [
+            (RequestStreamRecord::Conn, 0, [0, 0, 0, 0]),
+            (RequestStreamRecord::Dns, 1, [1, 0, 0, 0]),
+            (RequestStreamRecord::Rdp, 2, [2, 0, 0, 0]),
+            (RequestStreamRecord::Http, 3, [3, 0, 0, 0]),
+            (RequestStreamRecord::Log, 4, [4, 0, 0, 0]),
+            (RequestStreamRecord::Smtp, 5, [5, 0, 0, 0]),
+            (RequestStreamRecord::Ntlm, 6, [6, 0, 0, 0]),
+            (RequestStreamRecord::Kerberos, 7, [7, 0, 0, 0]),
+            (RequestStreamRecord::Ssh, 8, [8, 0, 0, 0]),
+            (RequestStreamRecord::DceRpc, 9, [9, 0, 0, 0]),
+            (RequestStreamRecord::Pcap, 10, [10, 0, 0, 0]),
+            (RequestStreamRecord::Ftp, 11, [11, 0, 0, 0]),
+            (RequestStreamRecord::Mqtt, 12, [12, 0, 0, 0]),
+            (RequestStreamRecord::Ldap, 13, [13, 0, 0, 0]),
+            (RequestStreamRecord::Tls, 14, [14, 0, 0, 0]),
+            (RequestStreamRecord::Smb, 15, [15, 0, 0, 0]),
+            (RequestStreamRecord::Nfs, 16, [16, 0, 0, 0]),
+            (RequestStreamRecord::Bootp, 17, [17, 0, 0, 0]),
+            (RequestStreamRecord::Dhcp, 18, [18, 0, 0, 0]),
+            (RequestStreamRecord::Radius, 19, [19, 0, 0, 0]),
+            (RequestStreamRecord::MalformedDns, 20, [20, 0, 0, 0]),
+            (RequestStreamRecord::Icmp, 21, [21, 0, 0, 0]),
+            (RequestStreamRecord::FileCreate, 31, [22, 0, 0, 0]),
+            (RequestStreamRecord::FileDelete, 32, [23, 0, 0, 0]),
+            (RequestStreamRecord::Arp, 22, [24, 0, 0, 0]),
+        ];
+        assert_eq!(RequestStreamRecord::all().len(), expected.len());
+        for (record, number, bytes) in expected {
+            assert_eq!(u32::from(record), number);
+            assert_eq!(RequestStreamRecord::try_from(number).unwrap(), record);
+            assert_eq!(bincode::serialize(&record).unwrap(), bytes, "{record:?}");
+            assert_eq!(
+                bincode::deserialize::<RequestStreamRecord>(&bytes).unwrap(),
+                record
+            );
+
+            let semi_supervised = StreamRequestPayload::new_semi_supervised(
+                record,
+                RequestSemiSupervisedStream {
+                    start: 42,
+                    sensor: Some(vec!["s".to_string()]),
+                },
+            );
+            let semi_bytes = [
+                &[0, 0, 0, 0][..], // SemiSupervised
+                &bytes,
+                &[
+                    42, 0, 0, 0, 0, 0, 0, 0, // start
+                    1, // Some(sensor)
+                    1, 0, 0, 0, 0, 0, 0, 0, // one sensor
+                    1, 0, 0, 0, 0, 0, 0, 0, 115, // "s"
+                ],
+            ]
+            .concat();
+            assert_eq!(
+                bincode::serialize(&semi_supervised).unwrap(),
+                semi_bytes,
+                "{record:?}"
+            );
+            assert_eq!(
+                bincode::deserialize::<StreamRequestPayload>(&semi_bytes).unwrap(),
+                semi_supervised
+            );
+
+            let time_series = StreamRequestPayload::new_time_series_generator(
+                record,
+                RequestTimeSeriesGeneratorStream {
+                    start: 42,
+                    id: "i".to_string(),
+                    src_ip: Some(IpAddr::from([192, 0, 2, 1])),
+                    dst_ip: None,
+                    sensor: Some("s".to_string()),
+                },
+            );
+            let time_series_bytes = [
+                &[1, 0, 0, 0][..], // TimeSeriesGenerator
+                &bytes,
+                &[
+                    42, 0, 0, 0, 0, 0, 0, 0, // start
+                    1, 0, 0, 0, 0, 0, 0, 0, 105, // "i"
+                    1, 0, 0, 0, 0, 192, 0, 2, 1, // Some(IPv4)
+                    0, // no destination IP
+                    1, 1, 0, 0, 0, 0, 0, 0, 0, 115, // Some("s")
+                ],
+            ]
+            .concat();
+            assert_eq!(
+                bincode::serialize(&time_series).unwrap(),
+                time_series_bytes,
+                "{record:?}"
+            );
+            assert_eq!(
+                bincode::deserialize::<StreamRequestPayload>(&time_series_bytes).unwrap(),
+                time_series
+            );
+        }
     }
 }

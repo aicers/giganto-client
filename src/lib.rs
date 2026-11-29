@@ -96,6 +96,8 @@ pub enum RawEventKind {
     Journald = 81,
     #[strum(serialize = "endpoint_auditd")]
     Auditd = 82,
+
+    Arp = 70,
 }
 
 #[test]
@@ -146,110 +148,194 @@ fn test_record_type() {
 }
 
 #[test]
-fn test_endpoint_record_kinds() {
-    use std::str::FromStr;
+#[allow(clippy::too_many_lines)]
+fn test_fixed_record_kinds_wire_contract() {
+    use std::{collections::HashSet, str::FromStr};
 
-    let new_kinds = [
-        (RawEventKind::DriverLoad, 36, "driver_load"),
-        (RawEventKind::CreateRemoteThread, 38, "create_remote_thread"),
-        (RawEventKind::RawAccessRead, 39, "raw_access_read"),
-        (RawEventKind::ProcessAccess, 40, "process_access"),
-        (
-            RawEventKind::RegistryObjectAddDel,
-            42,
-            "registry_object_add_del",
-        ),
-        (
-            RawEventKind::WindowsEventLog,
-            80,
-            "endpoint_windows_event_log",
-        ),
-        (RawEventKind::Journald, 81, "endpoint_journald"),
-        (RawEventKind::Auditd, 82, "endpoint_auditd"),
-    ];
-    let existing_kinds = [
-        (RawEventKind::Conn, 0, &["conn"][..]),
-        (RawEventKind::Dns, 1, &["dns"]),
-        (RawEventKind::Log, 2, &["log"]),
-        (RawEventKind::Http, 3, &["http"]),
-        (RawEventKind::Rdp, 4, &["rdp"]),
+    // Literal bincode indices pin declaration order independently of numeric kinds.
+    let expected = [
+        (RawEventKind::Conn, 0, &["conn"][..], [0, 0, 0, 0]),
+        (RawEventKind::Dns, 1, &["dns"], [1, 0, 0, 0]),
+        (RawEventKind::Log, 2, &["log"], [2, 0, 0, 0]),
+        (RawEventKind::Http, 3, &["http"], [3, 0, 0, 0]),
+        (RawEventKind::Rdp, 4, &["rdp"], [4, 0, 0, 0]),
         (
             RawEventKind::PeriodicTimeSeries,
             5,
             &["periodic_time_series"],
+            [5, 0, 0, 0],
         ),
-        (RawEventKind::Smtp, 6, &["smtp"]),
-        (RawEventKind::Ntlm, 7, &["ntlm"]),
-        (RawEventKind::Kerberos, 8, &["kerberos"]),
-        (RawEventKind::Ssh, 9, &["ssh"]),
-        (RawEventKind::DceRpc, 10, &["dce_rpc", "dce rpc"]),
-        (RawEventKind::Statistics, 11, &["statistics"]),
-        (RawEventKind::OpLog, 12, &["op_log"]),
-        (RawEventKind::Packet, 13, &["packet"]),
-        (RawEventKind::Ftp, 14, &["ftp"]),
-        (RawEventKind::Mqtt, 15, &["mqtt"]),
-        (RawEventKind::Ldap, 16, &["ldap"]),
-        (RawEventKind::Tls, 17, &["tls"]),
-        (RawEventKind::Smb, 18, &["smb"]),
-        (RawEventKind::Nfs, 19, &["nfs"]),
-        (RawEventKind::SecuLog, 20, &["secu_log"]),
-        (RawEventKind::Bootp, 21, &["bootp"]),
-        (RawEventKind::Dhcp, 22, &["dhcp"]),
-        (RawEventKind::Radius, 23, &["radius"]),
-        (RawEventKind::MalformedDns, 24, &["malformed_dns"]),
-        (RawEventKind::Icmp, 25, &["icmp"]),
-        (RawEventKind::ProcessCreate, 31, &["process_create"]),
-        (RawEventKind::FileCreateTime, 32, &["file_create_time"]),
-        (RawEventKind::NetworkConnect, 33, &["network_connect"]),
-        (RawEventKind::ProcessTerminate, 35, &["process_terminate"]),
-        (RawEventKind::ImageLoad, 37, &["image_load"]),
-        (RawEventKind::FileCreate, 41, &["file_create"]),
-        (RawEventKind::RegistryValueSet, 43, &["registry_value_set"]),
+        (RawEventKind::Smtp, 6, &["smtp"], [6, 0, 0, 0]),
+        (RawEventKind::Ntlm, 7, &["ntlm"], [7, 0, 0, 0]),
+        (RawEventKind::Kerberos, 8, &["kerberos"], [8, 0, 0, 0]),
+        (RawEventKind::Ssh, 9, &["ssh"], [9, 0, 0, 0]),
+        (
+            RawEventKind::DceRpc,
+            10,
+            &["dce_rpc", "dce rpc"],
+            [10, 0, 0, 0],
+        ),
+        (RawEventKind::Statistics, 11, &["statistics"], [11, 0, 0, 0]),
+        (RawEventKind::OpLog, 12, &["op_log"], [12, 0, 0, 0]),
+        (RawEventKind::Packet, 13, &["packet"], [13, 0, 0, 0]),
+        (RawEventKind::Ftp, 14, &["ftp"], [14, 0, 0, 0]),
+        (RawEventKind::Mqtt, 15, &["mqtt"], [15, 0, 0, 0]),
+        (RawEventKind::Ldap, 16, &["ldap"], [16, 0, 0, 0]),
+        (RawEventKind::Tls, 17, &["tls"], [17, 0, 0, 0]),
+        (RawEventKind::Smb, 18, &["smb"], [18, 0, 0, 0]),
+        (RawEventKind::Nfs, 19, &["nfs"], [19, 0, 0, 0]),
+        (RawEventKind::SecuLog, 20, &["secu_log"], [20, 0, 0, 0]),
+        (RawEventKind::Bootp, 21, &["bootp"], [21, 0, 0, 0]),
+        (RawEventKind::Dhcp, 22, &["dhcp"], [22, 0, 0, 0]),
+        (RawEventKind::Radius, 23, &["radius"], [23, 0, 0, 0]),
+        (
+            RawEventKind::MalformedDns,
+            24,
+            &["malformed_dns"],
+            [24, 0, 0, 0],
+        ),
+        (RawEventKind::Icmp, 25, &["icmp"], [25, 0, 0, 0]),
+        (
+            RawEventKind::ProcessCreate,
+            31,
+            &["process_create"],
+            [26, 0, 0, 0],
+        ),
+        (
+            RawEventKind::FileCreateTime,
+            32,
+            &["file_create_time"],
+            [27, 0, 0, 0],
+        ),
+        (
+            RawEventKind::NetworkConnect,
+            33,
+            &["network_connect"],
+            [28, 0, 0, 0],
+        ),
+        (
+            RawEventKind::ProcessTerminate,
+            35,
+            &["process_terminate"],
+            [29, 0, 0, 0],
+        ),
+        (
+            RawEventKind::DriverLoad,
+            36,
+            &["driver_load"],
+            [30, 0, 0, 0],
+        ),
+        (RawEventKind::ImageLoad, 37, &["image_load"], [31, 0, 0, 0]),
+        (
+            RawEventKind::CreateRemoteThread,
+            38,
+            &["create_remote_thread"],
+            [32, 0, 0, 0],
+        ),
+        (
+            RawEventKind::RawAccessRead,
+            39,
+            &["raw_access_read"],
+            [33, 0, 0, 0],
+        ),
+        (
+            RawEventKind::ProcessAccess,
+            40,
+            &["process_access"],
+            [34, 0, 0, 0],
+        ),
+        (
+            RawEventKind::FileCreate,
+            41,
+            &["file_create"],
+            [35, 0, 0, 0],
+        ),
+        (
+            RawEventKind::RegistryObjectAddDel,
+            42,
+            &["registry_object_add_del"],
+            [36, 0, 0, 0],
+        ),
+        (
+            RawEventKind::RegistryValueSet,
+            43,
+            &["registry_value_set"],
+            [37, 0, 0, 0],
+        ),
         (
             RawEventKind::RegistryKeyRename,
             44,
             &["registry_key_rename"],
+            [38, 0, 0, 0],
         ),
         (
             RawEventKind::FileCreateStreamHash,
             45,
             &["file_create_stream_hash"],
+            [39, 0, 0, 0],
         ),
-        (RawEventKind::PipeEvent, 47, &["pipe_event"]),
-        (RawEventKind::DnsQuery, 52, &["dns_query", "dns_event"]),
-        (RawEventKind::FileDelete, 53, &["file_delete"]),
-        (RawEventKind::ProcessTamper, 55, &["process_tamper"]),
+        (RawEventKind::PipeEvent, 47, &["pipe_event"], [40, 0, 0, 0]),
+        (
+            RawEventKind::DnsQuery,
+            52,
+            &["dns_query", "dns_event"],
+            [41, 0, 0, 0],
+        ),
+        (
+            RawEventKind::FileDelete,
+            53,
+            &["file_delete"],
+            [42, 0, 0, 0],
+        ),
+        (
+            RawEventKind::ProcessTamper,
+            55,
+            &["process_tamper"],
+            [43, 0, 0, 0],
+        ),
         (
             RawEventKind::FileDeleteDetected,
             56,
             &["file_delete_detected"],
+            [44, 0, 0, 0],
         ),
-        (RawEventKind::Netflow5, 60, &["netflow5"]),
-        (RawEventKind::Netflow9, 61, &["netflow9"]),
+        (RawEventKind::Netflow5, 60, &["netflow5"], [45, 0, 0, 0]),
+        (RawEventKind::Netflow9, 61, &["netflow9"], [46, 0, 0, 0]),
+        (
+            RawEventKind::WindowsEventLog,
+            80,
+            &["endpoint_windows_event_log"],
+            [47, 0, 0, 0],
+        ),
+        (
+            RawEventKind::Journald,
+            81,
+            &["endpoint_journald"],
+            [48, 0, 0, 0],
+        ),
+        (
+            RawEventKind::Auditd,
+            82,
+            &["endpoint_auditd"],
+            [49, 0, 0, 0],
+        ),
+        (RawEventKind::Arp, 70, &["arp"], [50, 0, 0, 0]),
     ];
-
-    for (kind, number, name) in new_kinds {
-        assert_eq!(u32::from(kind), number, "{name}");
-        assert_eq!(RawEventKind::try_from(number).unwrap(), kind, "{name}");
-        assert_eq!(RawEventKind::from_str(name).unwrap(), kind, "{name}");
-        assert!(
-            existing_kinds
-                .iter()
-                .all(|(_, _, names)| !names.contains(&name)),
-            "{name} clashes with an existing name"
-        );
-    }
-
-    for (kind, number, names) in existing_kinds {
-        assert_eq!(u32::from(kind), number, "{kind:?}");
-        assert_eq!(RawEventKind::try_from(number).unwrap(), kind, "{kind:?}");
+    let mut numbers = HashSet::new();
+    let mut names_seen = HashSet::new();
+    for (kind, number, names, bytes) in expected {
+        assert!(numbers.insert(number), "duplicate kind number {number}");
+        assert_eq!(u32::from(kind), number);
+        assert_eq!(RawEventKind::try_from(number).unwrap(), kind);
         for name in names {
-            assert_eq!(RawEventKind::from_str(name).unwrap(), kind, "{name}");
+            assert!(names_seen.insert(name), "duplicate kind name {name}");
+            assert_eq!(RawEventKind::from_str(name).unwrap(), kind);
         }
+        assert_eq!(bincode::serialize(&kind).unwrap(), bytes, "{kind:?}");
+        assert_eq!(bincode::deserialize::<RawEventKind>(&bytes).unwrap(), kind);
     }
 
-    // The explicit names replace the snake_case defaults, which operators
-    // use as log kinds.
+    // These defaults are operator-defined log kinds, not fixed endpoint kinds.
     for name in ["journald", "auditd", "windows_event_log"] {
         assert!(RawEventKind::from_str(name).is_err(), "{name}");
     }
