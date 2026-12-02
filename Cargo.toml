@@ -14,6 +14,8 @@ num_enum = "0.7"
 quinn = { version = "0.11", default-features = false }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
+# Host state row JSON needs escaping and exact i64 values in field order.
+serde_json = "1"
 strum = "0.27"
 strum_macros = "0.27"
 thiserror = "2"

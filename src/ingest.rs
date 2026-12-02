@@ -1,6 +1,7 @@
 //! A protocol implementation for sending raw events to the Giganto server.
 
 pub mod endpoint;
+pub mod host_state;
 pub mod log;
 pub mod netflow;
 pub mod network;
