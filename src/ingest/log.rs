@@ -5,6 +5,7 @@ use std::{
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::{
     ingest::{
@@ -300,6 +301,117 @@ impl ResponseRangeData for Auditd {
         let auditd_csv = format!("{}\t{sensor}\t{self}", convert_time_format(timestamp));
 
         bincode::serialize(&Some((timestamp, sensor, &auditd_csv.as_bytes())))
+    }
+}
+
+/// An AMSI scan content record from an endpoint.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Amsi {
+    pub app_name: String,
+    /// The application family, including values unknown to this crate.
+    pub app_family: String,
+    pub content_name: Option<String>,
+    pub session: Option<u64>,
+    pub process_id: Option<u32>,
+    /// The process start time, in nanoseconds since the Unix epoch.
+    pub process_start_time: Option<i64>,
+    pub process_image: Option<String>,
+    pub user_sid: Option<String>,
+    /// The content state, including values unknown to this crate.
+    pub content_state: String,
+    pub content_text: Option<String>,
+    pub content_bytes: Option<Vec<u8>>,
+    pub original_size: u64,
+    pub truncated: bool,
+    pub content_sha256: String,
+    pub stored_sha256: Option<String>,
+    pub suppressed_count: Option<u64>,
+    pub provider_dropped: u64,
+    pub endpoint: EndpointHeader,
+}
+
+impl Display for Amsi {
+    /// Writes field columns and the header, replacing content with byte lengths.
+    fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            sanitize_csv_field(&self.app_name),
+            sanitize_csv_field(&self.app_family),
+            optional_str_or_default(self.content_name.as_deref()),
+            to_string_or_empty(self.session),
+            to_string_or_empty(self.process_id),
+            to_string_or_empty(self.process_start_time.map(convert_time_format)),
+            optional_str_or_default(self.process_image.as_deref()),
+            optional_str_or_default(self.user_sid.as_deref()),
+            sanitize_csv_field(&self.content_state),
+            to_string_or_empty(self.content_text.as_deref().map(str::len)),
+            to_string_or_empty(self.content_bytes.as_deref().map(<[u8]>::len)),
+            self.original_size,
+            self.truncated,
+            sanitize_csv_field(&self.content_sha256),
+            optional_str_or_default(self.stored_sha256.as_deref()),
+            to_string_or_empty(self.suppressed_count),
+            self.provider_dropped,
+            self.endpoint,
+        )
+    }
+}
+
+impl ResponseRangeData for Amsi {
+    fn response_data(&self, timestamp: i64, sensor: &str) -> Result<Vec<u8>, bincode::Error> {
+        let amsi_csv = format!("{}\t{sensor}\t{self}", convert_time_format(timestamp));
+        bincode::serialize(&Some((timestamp, sensor, &amsi_csv.as_bytes())))
+    }
+}
+
+/// A user-mode ETW event from an endpoint.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Etw {
+    pub provider: String,
+    pub provider_guid: Uuid,
+    pub event_id: u16,
+    pub version: u8,
+    pub level: u8,
+    pub opcode: u8,
+    pub task: u16,
+    pub keywords: u64,
+    pub process_id: u32,
+    pub thread_id: u32,
+    /// The process start time, in nanoseconds since the Unix epoch.
+    pub process_start_time: Option<i64>,
+    pub process_image: Option<String>,
+    pub properties: Vec<LogField>,
+    pub endpoint: EndpointHeader,
+}
+
+impl Display for Etw {
+    fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            sanitize_csv_field(&self.provider),
+            self.provider_guid,
+            self.event_id,
+            self.version,
+            self.level,
+            self.opcode,
+            self.task,
+            self.keywords,
+            self.process_id,
+            self.thread_id,
+            to_string_or_empty(self.process_start_time.map(convert_time_format)),
+            optional_str_or_default(self.process_image.as_deref()),
+            log_list_or_default(Some(&self.properties)),
+            self.endpoint,
+        )
+    }
+}
+
+impl ResponseRangeData for Etw {
+    fn response_data(&self, timestamp: i64, sensor: &str) -> Result<Vec<u8>, bincode::Error> {
+        let etw_csv = format!("{}\t{sensor}\t{self}", convert_time_format(timestamp));
+        bincode::serialize(&Some((timestamp, sensor, &etw_csv.as_bytes())))
     }
 }
 
@@ -694,5 +806,228 @@ mod tests {
         assert_response_data(&windows_event_log(), 13_000, "endpoint-sensor");
         assert_response_data(&journald(), 14_000, "endpoint-sensor");
         assert_response_data(&auditd(), 15_000, "endpoint-sensor");
+    }
+
+    fn amsi() -> Amsi {
+        Amsi {
+            app_name: "Power\tShell\n".to_string(),
+            app_family: "future\tfamily\n".to_string(),
+            content_name: Some("script\tname\n".to_string()),
+            session: Some(u64::MAX),
+            process_id: Some(u32::MAX),
+            process_start_time: Some(-1_000_000_001),
+            process_image: Some("process\timage\n".to_string()),
+            user_sid: Some("user\tsid\n".to_string()),
+            content_state: "future\tstate\n".to_string(),
+            content_text: Some("비밀\tAMSI\nBODY".to_string()),
+            content_bytes: Some(b"PRIVATE_BINARY_BODY".to_vec()),
+            original_size: 4096,
+            truncated: true,
+            content_sha256: "abcdef0123456789".to_string(),
+            stored_sha256: Some("0123456789abcdef".to_string()),
+            suppressed_count: Some(12),
+            provider_dropped: 34,
+            endpoint: endpoint_header(),
+        }
+    }
+
+    fn minimal_amsi() -> Amsi {
+        Amsi {
+            app_name: String::new(),
+            app_family: String::new(),
+            content_name: None,
+            session: None,
+            process_id: None,
+            process_start_time: None,
+            process_image: None,
+            user_sid: None,
+            content_state: String::new(),
+            content_text: None,
+            content_bytes: None,
+            original_size: 0,
+            truncated: false,
+            content_sha256: String::new(),
+            stored_sha256: None,
+            suppressed_count: None,
+            provider_dropped: 0,
+            endpoint: endpoint_header(),
+        }
+    }
+
+    #[test]
+    fn amsi_wire_contract_and_response() {
+        for value in [amsi(), minimal_amsi()] {
+            assert_round_trip(&value);
+            assert_response_data(&value, -1_000_000_001, "sensor");
+            // Nested tuples add no framing in bincode and pin the stored field order.
+            let fields = (
+                (
+                    &value.app_name,
+                    &value.app_family,
+                    &value.content_name,
+                    &value.session,
+                    &value.process_id,
+                    &value.process_start_time,
+                    &value.process_image,
+                    &value.user_sid,
+                    &value.content_state,
+                ),
+                (
+                    &value.content_text,
+                    &value.content_bytes,
+                    &value.original_size,
+                    &value.truncated,
+                    &value.content_sha256,
+                    &value.stored_sha256,
+                    &value.suppressed_count,
+                    &value.provider_dropped,
+                    &value.endpoint,
+                ),
+            );
+            assert_eq!(
+                bincode::serialize(&value).unwrap(),
+                bincode::serialize(&fields).unwrap()
+            );
+        }
+        let value = amsi();
+        let decoded: Amsi = bincode::deserialize(&bincode::serialize(&value).unwrap()).unwrap();
+        assert_eq!(decoded.app_family, "future\tfamily\n");
+        assert_eq!(decoded.content_state, "future\tstate\n");
+        assert_eq!(decoded.content_sha256, "abcdef0123456789");
+    }
+
+    #[test]
+    fn amsi_display_redacts_content_and_keeps_byte_lengths() {
+        let value = amsi();
+        let output = value.to_string();
+        assert_fields_then_header(
+            &output,
+            "Power Shell \tfuture family \tscript name \t18446744073709551615\t4294967295\t\
+             1969-12-31T23:59:58.999999999+00:00\tprocess image \tuser sid \tfuture state \t\
+             16\t19\t4096\ttrue\tabcdef0123456789\t0123456789abcdef\t12\t34",
+        );
+        assert_eq!(output.split('\t').count(), 17 + ENDPOINT_HEADER_COLUMNS);
+        for content in [
+            "비밀",
+            "AMSI",
+            "BODY",
+            "PRIVATE_BINARY_BODY",
+            "505249564154455f42494e4152595f424f4459",
+        ] {
+            assert!(!output.contains(content), "CSV leaked content: {content}");
+        }
+        crate::test::assert_canonical_time(output.split('\t').nth(5).unwrap(), -1_000_000_001);
+    }
+
+    #[test]
+    fn amsi_display_absent_and_empty_values() {
+        assert_fields_then_header(
+            &minimal_amsi().to_string(),
+            "-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t-\t0\tfalse\t-\t-\t-\t0",
+        );
+        let empty = Amsi {
+            content_name: Some(String::new()),
+            session: Some(0),
+            process_id: Some(0),
+            process_start_time: Some(0),
+            process_image: Some(String::new()),
+            user_sid: Some(String::new()),
+            content_text: Some(String::new()),
+            content_bytes: Some(Vec::new()),
+            content_sha256: "hash\ttext\n".to_string(),
+            stored_sha256: Some(String::new()),
+            suppressed_count: Some(0),
+            ..minimal_amsi()
+        };
+        assert_round_trip(&empty);
+        assert_fields_then_header(
+            &empty.to_string(),
+            "-\t-\t-\t0\t0\t1970-01-01T00:00:00+00:00\t-\t-\t-\t0\t0\t0\tfalse\thash text \t-\t0\t0",
+        );
+    }
+
+    fn etw() -> Etw {
+        Etw {
+            provider: "provider\tname\n".to_string(),
+            provider_guid: "ABCDEF01-2345-6789-ABCD-EF0123456789".parse().unwrap(),
+            event_id: u16::MAX,
+            version: 2,
+            level: 3,
+            opcode: 4,
+            task: 5,
+            keywords: u64::MAX,
+            process_id: 123,
+            thread_id: 456,
+            process_start_time: Some(1_000_000_001),
+            process_image: Some("process\timage\n".to_string()),
+            properties: vec![
+                text("name\tkey\n", "value\ttext\n"),
+                LogField {
+                    name: "binary".to_string(),
+                    value: LogValue::Bytes(vec![0, 0xab, 0xff]),
+                },
+                text("", ""),
+                LogField {
+                    name: "empty_bytes".to_string(),
+                    value: LogValue::Bytes(Vec::new()),
+                },
+            ],
+            endpoint: endpoint_header(),
+        }
+    }
+
+    #[test]
+    fn etw_wire_display_and_response() {
+        let full = etw();
+        let minimal = Etw {
+            provider: String::new(),
+            process_start_time: None,
+            process_image: None,
+            properties: Vec::new(),
+            ..full.clone()
+        };
+        for value in [&full, &minimal] {
+            assert_round_trip(value);
+            assert_response_data(value, 1_000_000_001, "sensor");
+            let fields = (
+                &value.provider,
+                &value.provider_guid,
+                &value.event_id,
+                &value.version,
+                &value.level,
+                &value.opcode,
+                &value.task,
+                &value.keywords,
+                &value.process_id,
+                &value.thread_id,
+                &value.process_start_time,
+                &value.process_image,
+                &value.properties,
+                &value.endpoint,
+            );
+            assert_eq!(
+                bincode::serialize(value).unwrap(),
+                bincode::serialize(&fields).unwrap()
+            );
+        }
+        let output = full.to_string();
+        assert_fields_then_header(
+            &output,
+            "provider name \tabcdef01-2345-6789-abcd-ef0123456789\t65535\t2\t3\t4\t5\t\
+             18446744073709551615\t123\t456\t1970-01-01T00:00:01.000000001+00:00\t\
+             process image \tname key =value text ;binary=00abff;-=-;empty_bytes=-",
+        );
+        assert_eq!(output.split('\t').count(), 13 + ENDPOINT_HEADER_COLUMNS);
+        crate::test::assert_canonical_time(output.split('\t').nth(10).unwrap(), 1_000_000_001);
+        assert_fields_then_header(
+            &minimal.to_string(),
+            "-\tabcdef01-2345-6789-abcd-ef0123456789\t65535\t2\t3\t4\t5\t\
+             18446744073709551615\t123\t456\t-\t-\t-",
+        );
+        let empty_image = Etw {
+            process_image: Some(String::new()),
+            ..minimal
+        };
+        assert_eq!(empty_image.to_string().split('\t').nth(11), Some("-"));
     }
 }

@@ -101,6 +101,14 @@ pub enum RawEventKind {
 
     #[strum(serialize = "endpoint_host_state")]
     HostState = 83,
+
+    SysmonServiceStateChange = 34,
+    SysmonConfigChange = 46,
+    SysmonError = 285,
+    #[strum(serialize = "endpoint_amsi")]
+    Amsi = 84,
+    #[strum(serialize = "endpoint_etw")]
+    Etw = 85,
 }
 
 #[test]
@@ -329,6 +337,26 @@ fn test_fixed_record_kinds_wire_contract() {
             &["endpoint_host_state"],
             [51, 0, 0, 0],
         ),
+        (
+            RawEventKind::SysmonServiceStateChange,
+            34,
+            &["sysmon_service_state_change"],
+            [52, 0, 0, 0],
+        ),
+        (
+            RawEventKind::SysmonConfigChange,
+            46,
+            &["sysmon_config_change"],
+            [53, 0, 0, 0],
+        ),
+        (
+            RawEventKind::SysmonError,
+            285,
+            &["sysmon_error"],
+            [54, 0, 0, 0],
+        ),
+        (RawEventKind::Amsi, 84, &["endpoint_amsi"], [55, 0, 0, 0]),
+        (RawEventKind::Etw, 85, &["endpoint_etw"], [56, 0, 0, 0]),
     ];
     let mut numbers = HashSet::new();
     let mut names_seen = HashSet::new();
@@ -345,7 +373,7 @@ fn test_fixed_record_kinds_wire_contract() {
     }
 
     // These defaults are operator-defined log kinds, not fixed endpoint kinds.
-    for name in ["journald", "auditd", "windows_event_log"] {
+    for name in ["journald", "auditd", "windows_event_log", "amsi", "etw"] {
         assert!(RawEventKind::from_str(name).is_err(), "{name}");
     }
 }
