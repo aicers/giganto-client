@@ -938,6 +938,101 @@ impl ResponseRangeData for RegistryObjectAddDel {
     }
 }
 
+/// A Sysmon service state change event (event ID 4).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SysmonServiceStateChange {
+    pub agent_name: String,
+    pub agent_id: String,
+    pub state: String,
+    pub version: String,
+    pub schema_version: String,
+    pub endpoint: Option<EndpointHeader>,
+}
+
+impl Display for SysmonServiceStateChange {
+    fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            sanitize_csv_field(&self.agent_name),
+            sanitize_csv_field(&self.agent_id),
+            sanitize_csv_field(&self.state),
+            sanitize_csv_field(&self.version),
+            sanitize_csv_field(&self.schema_version),
+            endpoint_columns(self.endpoint.as_ref()),
+        )
+    }
+}
+
+impl ResponseRangeData for SysmonServiceStateChange {
+    fn response_data(&self, timestamp: i64, sensor: &str) -> Result<Vec<u8>, bincode::Error> {
+        let csv = format!("{}\t{sensor}\t{self}", convert_time_format(timestamp));
+        bincode::serialize(&Some((timestamp, sensor, &csv.as_bytes())))
+    }
+}
+
+/// A Sysmon configuration change event (event ID 16).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SysmonConfigChange {
+    pub agent_name: String,
+    pub agent_id: String,
+    pub configuration: String,
+    pub configuration_file_hash: String,
+    pub endpoint: Option<EndpointHeader>,
+}
+
+impl Display for SysmonConfigChange {
+    fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "{}\t{}\t{}\t{}\t{}",
+            sanitize_csv_field(&self.agent_name),
+            sanitize_csv_field(&self.agent_id),
+            sanitize_csv_field(&self.configuration),
+            sanitize_csv_field(&self.configuration_file_hash),
+            endpoint_columns(self.endpoint.as_ref()),
+        )
+    }
+}
+
+impl ResponseRangeData for SysmonConfigChange {
+    fn response_data(&self, timestamp: i64, sensor: &str) -> Result<Vec<u8>, bincode::Error> {
+        let csv = format!("{}\t{sensor}\t{self}", convert_time_format(timestamp));
+        bincode::serialize(&Some((timestamp, sensor, &csv.as_bytes())))
+    }
+}
+
+/// A Sysmon error event (event ID 255).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SysmonError {
+    pub agent_name: String,
+    pub agent_id: String,
+    pub id: String,
+    pub description: String,
+    pub endpoint: Option<EndpointHeader>,
+}
+
+impl Display for SysmonError {
+    fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "{}\t{}\t{}\t{}\t{}",
+            sanitize_csv_field(&self.agent_name),
+            sanitize_csv_field(&self.agent_id),
+            sanitize_csv_field(&self.id),
+            sanitize_csv_field(&self.description),
+            endpoint_columns(self.endpoint.as_ref()),
+        )
+    }
+}
+
+impl ResponseRangeData for SysmonError {
+    fn response_data(&self, timestamp: i64, sensor: &str) -> Result<Vec<u8>, bincode::Error> {
+        let csv = format!("{}\t{sensor}\t{self}", convert_time_format(timestamp));
+        bincode::serialize(&Some((timestamp, sensor, &csv.as_bytes())))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fmt::{Debug, Display};
@@ -2023,5 +2118,152 @@ mod tests {
         assert_eq!(fields[3], "-");
         assert_eq!(fields[5], "-");
         assert_eq!(output.lines().count(), 1);
+    }
+
+    #[test]
+    fn sysmon_service_state_change_wire_display_and_response() {
+        let full = SysmonServiceStateChange {
+            agent_name: "agent_name\tvalue\n".to_string(),
+            agent_id: "agent_id\tvalue\n".to_string(),
+            state: "state\tvalue\n".to_string(),
+            version: "version\tvalue\n".to_string(),
+            schema_version: "schema_version\tvalue\n".to_string(),
+            endpoint: Some(endpoint_header()),
+        };
+        let minimal = SysmonServiceStateChange {
+            agent_name: String::new(),
+            agent_id: String::new(),
+            state: String::new(),
+            version: String::new(),
+            schema_version: String::new(),
+            endpoint: None,
+        };
+        for value in [&full, &minimal] {
+            assert_round_trip(value);
+            assert_response_data(value, -1_000_000_001, "sensor");
+            // A field tuple independently pins the stored field order and types.
+            let fields = (
+                &value.agent_name,
+                &value.agent_id,
+                &value.state,
+                &value.version,
+                &value.schema_version,
+                &value.endpoint,
+            );
+            assert_eq!(
+                bincode::serialize(value).unwrap(),
+                bincode::serialize(&fields).unwrap()
+            );
+        }
+        let without_header = SysmonServiceStateChange {
+            endpoint: None,
+            ..full.clone()
+        };
+        assert_display_appends_header(
+            &without_header,
+            &full,
+            "agent_name value \tagent_id value \tstate value \tversion value \tschema_version value ",
+            "",
+        );
+        assert_eq!(
+            minimal.to_string(),
+            vec!["-"; 5 + ENDPOINT_HEADER_COLUMNS].join("\t")
+        );
+    }
+
+    #[test]
+    fn sysmon_config_change_wire_display_and_response() {
+        let full = SysmonConfigChange {
+            agent_name: "agent_name\tvalue\n".to_string(),
+            agent_id: "agent_id\tvalue\n".to_string(),
+            configuration: "configuration\tvalue\n".to_string(),
+            configuration_file_hash: "configuration_file_hash\tvalue\n".to_string(),
+            endpoint: Some(endpoint_header()),
+        };
+        let minimal = SysmonConfigChange {
+            agent_name: String::new(),
+            agent_id: String::new(),
+            configuration: String::new(),
+            configuration_file_hash: String::new(),
+            endpoint: None,
+        };
+        for value in [&full, &minimal] {
+            assert_round_trip(value);
+            assert_response_data(value, -1_000_000_001, "sensor");
+            // A field tuple independently pins the stored field order and types.
+            let fields = (
+                &value.agent_name,
+                &value.agent_id,
+                &value.configuration,
+                &value.configuration_file_hash,
+                &value.endpoint,
+            );
+            assert_eq!(
+                bincode::serialize(value).unwrap(),
+                bincode::serialize(&fields).unwrap()
+            );
+        }
+        let without_header = SysmonConfigChange {
+            endpoint: None,
+            ..full.clone()
+        };
+        assert_display_appends_header(
+            &without_header,
+            &full,
+            "agent_name value \tagent_id value \tconfiguration value \tconfiguration_file_hash value ",
+            "",
+        );
+        assert_eq!(
+            minimal.to_string(),
+            vec!["-"; 4 + ENDPOINT_HEADER_COLUMNS].join("\t")
+        );
+    }
+
+    #[test]
+    fn sysmon_error_wire_display_and_response() {
+        let full = SysmonError {
+            agent_name: "agent_name\tvalue\n".to_string(),
+            agent_id: "agent_id\tvalue\n".to_string(),
+            id: "id\tvalue\n".to_string(),
+            description: "description\tvalue\n".to_string(),
+            endpoint: Some(endpoint_header()),
+        };
+        let minimal = SysmonError {
+            agent_name: String::new(),
+            agent_id: String::new(),
+            id: String::new(),
+            description: String::new(),
+            endpoint: None,
+        };
+        for value in [&full, &minimal] {
+            assert_round_trip(value);
+            assert_response_data(value, -1_000_000_001, "sensor");
+            // A field tuple independently pins the stored field order and types.
+            let fields = (
+                &value.agent_name,
+                &value.agent_id,
+                &value.id,
+                &value.description,
+                &value.endpoint,
+            );
+            assert_eq!(
+                bincode::serialize(value).unwrap(),
+                bincode::serialize(&fields).unwrap()
+            );
+        }
+        let without_header = SysmonError {
+            endpoint: None,
+            ..full.clone()
+        };
+        assert_display_appends_header(
+            &without_header,
+            &full,
+            "agent_name value \tagent_id value \tid value \tdescription value ",
+            "",
+        );
+        assert_eq!(
+            minimal.to_string(),
+            vec!["-"; 4 + ENDPOINT_HEADER_COLUMNS].join("\t")
+        );
     }
 }
