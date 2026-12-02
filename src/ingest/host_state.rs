@@ -146,12 +146,7 @@ impl Serialize for JsonValue<'_> {
 
 impl ResponseRangeData for HostState {
     fn response_data(&self, timestamp: i64, sensor: &str) -> Result<Vec<u8>, bincode::Error> {
-        let rows = rows_to_json(&self.rows).map_err(|error| {
-            bincode::ErrorKind::Custom(format!(
-                "rendering host state snapshot {} rows as JSON: {error}",
-                self.snapshot
-            ))
-        })?;
+        let rows = rows_to_json(&self.rows).map_err(std::io::Error::from)?;
         let csv = format!(
             "{}\t{sensor}\t{self}\t{rows}",
             convert_time_format(timestamp)
