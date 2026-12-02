@@ -4,6 +4,16 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.34.0](https://github.com/aicers/giganto-client/compare/0.33.0...0.34.0) - 2026-12-02
+
+### Added
+
+- [**breaking**] add endpoint host state records and streaming support ([#360](https://github.com/aicers/giganto-client/pull/360))
+
+### Other
+
+- update shared instruction blocks to 0.6.6 ([#357](https://github.com/aicers/giganto-client/pull/357))
+
 ## [0.33.0](https://github.com/aicers/giganto-client/compare/0.32.0...0.33.0) - 2026-11-29
 
 ### Added
