@@ -98,6 +98,9 @@ pub enum RawEventKind {
     Auditd = 82,
 
     Arp = 70,
+
+    #[strum(serialize = "endpoint_host_state")]
+    HostState = 83,
 }
 
 #[test]
@@ -320,6 +323,12 @@ fn test_fixed_record_kinds_wire_contract() {
             [49, 0, 0, 0],
         ),
         (RawEventKind::Arp, 70, &["arp"], [50, 0, 0, 0]),
+        (
+            RawEventKind::HostState,
+            83,
+            &["endpoint_host_state"],
+            [51, 0, 0, 0],
+        ),
     ];
     let mut numbers = HashSet::new();
     let mut names_seen = HashSet::new();

@@ -210,7 +210,7 @@ mod tests {
     fn test_mock_response_data() {
         let mock = MockResponseRangeData;
         let res = mock.response_data(100, "sensor").unwrap();
-        assert_eq!(res, vec![]);
+        assert_eq!(res, Vec::<u8>::new());
     }
 
     #[test]

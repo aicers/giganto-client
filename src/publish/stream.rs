@@ -55,6 +55,8 @@ pub enum RequestStreamRecord {
     FileDelete = 32,
 
     Arp = 22,
+
+    EndpointHostState = 33,
 }
 
 impl RequestStreamRecord {
@@ -103,6 +105,7 @@ impl RequestStreamRecord {
             RequestStreamRecord::FileCreate => Some(RawEventKind::FileCreate),
             RequestStreamRecord::FileDelete => Some(RawEventKind::FileDelete),
             RequestStreamRecord::Arp => Some(RawEventKind::Arp),
+            RequestStreamRecord::EndpointHostState => Some(RawEventKind::HostState),
         }
     }
 }
@@ -343,11 +346,20 @@ fn test_node_stream_record_type() {
     );
     assert_eq!(RequestStreamRecord::Arp.to_string(), "arp");
 
+    assert_eq!(
+        RequestStreamRecord::EndpointHostState,
+        RequestStreamRecord::from_str("endpoint_host_state").unwrap(),
+    );
+    assert_eq!(
+        RequestStreamRecord::EndpointHostState.to_string(),
+        "endpoint_host_state"
+    );
+
     let all_request_stream_records = RequestStreamRecord::all();
-    assert_eq!(all_request_stream_records.len(), 25);
+    assert_eq!(all_request_stream_records.len(), 26);
     assert_eq!(
         all_request_stream_records.last(),
-        Some(&RequestStreamRecord::Arp)
+        Some(&RequestStreamRecord::EndpointHostState)
     );
     assert_eq!(
         all_request_stream_records.first(),
@@ -409,6 +421,7 @@ mod tests {
         assert!(all.contains(&RequestStreamRecord::Dns));
         assert!(all.contains(&RequestStreamRecord::FileCreate));
         assert!(all.contains(&RequestStreamRecord::Arp));
+        assert!(all.contains(&RequestStreamRecord::EndpointHostState));
     }
 
     #[test]
@@ -461,6 +474,10 @@ mod tests {
                 Some(RawEventKind::FileDelete),
             ),
             (RequestStreamRecord::Arp, Some(RawEventKind::Arp)),
+            (
+                RequestStreamRecord::EndpointHostState,
+                Some(RawEventKind::HostState),
+            ),
         ];
 
         // Every variant must have exactly one expected entry, so a variant
@@ -515,6 +532,7 @@ mod tests {
             (RequestStreamRecord::FileCreate, 31, [22, 0, 0, 0]),
             (RequestStreamRecord::FileDelete, 32, [23, 0, 0, 0]),
             (RequestStreamRecord::Arp, 22, [24, 0, 0, 0]),
+            (RequestStreamRecord::EndpointHostState, 33, [25, 0, 0, 0]),
         ];
         assert_eq!(RequestStreamRecord::all().len(), expected.len());
         for (record, number, bytes) in expected {
