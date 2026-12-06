@@ -57,6 +57,18 @@ pub enum RequestStreamRecord {
     Arp = 22,
 
     EndpointHostState = 33,
+    /// A `TcpSyn` stream record.
+    TcpSyn = 34,
+    /// A `Mdns` stream record.
+    Mdns = 35,
+    /// A `Nbns` stream record.
+    Nbns = 36,
+    /// A `Ssdp` stream record.
+    Ssdp = 37,
+    /// A `Dhcpv6` stream record.
+    Dhcpv6 = 38,
+    /// A `Llmnr` stream record.
+    Llmnr = 39,
 }
 
 impl RequestStreamRecord {
@@ -106,6 +118,12 @@ impl RequestStreamRecord {
             RequestStreamRecord::FileDelete => Some(RawEventKind::FileDelete),
             RequestStreamRecord::Arp => Some(RawEventKind::Arp),
             RequestStreamRecord::EndpointHostState => Some(RawEventKind::HostState),
+            RequestStreamRecord::TcpSyn => Some(RawEventKind::TcpSyn),
+            RequestStreamRecord::Mdns => Some(RawEventKind::Mdns),
+            RequestStreamRecord::Nbns => Some(RawEventKind::Nbns),
+            RequestStreamRecord::Ssdp => Some(RawEventKind::Ssdp),
+            RequestStreamRecord::Dhcpv6 => Some(RawEventKind::Dhcpv6),
+            RequestStreamRecord::Llmnr => Some(RawEventKind::Llmnr),
         }
     }
 }
@@ -355,11 +373,24 @@ fn test_node_stream_record_type() {
         "endpoint_host_state"
     );
 
+    for (record, name) in [
+        (RequestStreamRecord::TcpSyn, "tcp_syn"),
+        (RequestStreamRecord::Mdns, "mdns"),
+        (RequestStreamRecord::Nbns, "nbns"),
+        (RequestStreamRecord::Ssdp, "ssdp"),
+        (RequestStreamRecord::Dhcpv6, "dhcpv6"),
+        (RequestStreamRecord::Llmnr, "llmnr"),
+    ] {
+        assert_eq!(RequestStreamRecord::from_str(name).unwrap(), record);
+        assert_eq!(record.to_string(), name);
+        assert!(RequestStreamRecord::all().contains(&record));
+    }
+
     let all_request_stream_records = RequestStreamRecord::all();
-    assert_eq!(all_request_stream_records.len(), 26);
+    assert_eq!(all_request_stream_records.len(), 32);
     assert_eq!(
         all_request_stream_records.last(),
-        Some(&RequestStreamRecord::EndpointHostState)
+        Some(&RequestStreamRecord::Llmnr)
     );
     assert_eq!(
         all_request_stream_records.first(),
@@ -478,6 +509,12 @@ mod tests {
                 RequestStreamRecord::EndpointHostState,
                 Some(RawEventKind::HostState),
             ),
+            (RequestStreamRecord::TcpSyn, Some(RawEventKind::TcpSyn)),
+            (RequestStreamRecord::Mdns, Some(RawEventKind::Mdns)),
+            (RequestStreamRecord::Nbns, Some(RawEventKind::Nbns)),
+            (RequestStreamRecord::Ssdp, Some(RawEventKind::Ssdp)),
+            (RequestStreamRecord::Dhcpv6, Some(RawEventKind::Dhcpv6)),
+            (RequestStreamRecord::Llmnr, Some(RawEventKind::Llmnr)),
         ];
 
         // Every variant must have exactly one expected entry, so a variant
@@ -533,6 +570,12 @@ mod tests {
             (RequestStreamRecord::FileDelete, 32, [23, 0, 0, 0]),
             (RequestStreamRecord::Arp, 22, [24, 0, 0, 0]),
             (RequestStreamRecord::EndpointHostState, 33, [25, 0, 0, 0]),
+            (RequestStreamRecord::TcpSyn, 34, [26, 0, 0, 0]),
+            (RequestStreamRecord::Mdns, 35, [27, 0, 0, 0]),
+            (RequestStreamRecord::Nbns, 36, [28, 0, 0, 0]),
+            (RequestStreamRecord::Ssdp, 37, [29, 0, 0, 0]),
+            (RequestStreamRecord::Dhcpv6, 38, [30, 0, 0, 0]),
+            (RequestStreamRecord::Llmnr, 39, [31, 0, 0, 0]),
         ];
         assert_eq!(RequestStreamRecord::all().len(), expected.len());
         for (record, number, bytes) in expected {

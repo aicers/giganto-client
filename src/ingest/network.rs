@@ -1,6 +1,6 @@
 use std::{
     fmt::{Display, Formatter},
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
 };
 
 use anyhow::Result;
@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ingest::{
-        bytes_to_hex, convert_time_format, sanitize_csv_field, to_string_or_empty,
-        vec_to_string_or_default,
+        bytes_to_hex, bytes_to_hex_or_default, convert_time_format, sanitize_csv_field,
+        to_string_or_empty, vec_to_string_or_default,
     },
     publish::range::ResponseRangeData,
 };
@@ -1869,6 +1869,602 @@ impl ResponseRangeData for Arp {
         bincode::serialize(&Some((timestamp, sensor, &arp_csv.as_bytes())))
     }
 }
+
+/// A fingerprint of the first packet of a TCP flow when it is SYN without ACK.
+///
+/// SYN retransmissions and flows first seen mid-stream produce no record.
+/// The flow's connection record has the same `start_time`, allowing a join by
+/// sensor, 5-tuple and `start_time`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct TcpSyn {
+    /// The packet sender address.
+    pub orig_addr: IpAddr,
+    /// The packet sender port.
+    pub orig_port: u16,
+    /// The packet receiver address, preserving multicast and broadcast destinations.
+    pub resp_addr: IpAddr,
+    /// The packet receiver port.
+    pub resp_port: u16,
+    /// The packet time in nanoseconds, equal to the storage-key timestamp.
+    pub start_time: i64,
+    /// The Ethernet source MAC, or `None` without an Ethernet header.
+    pub eth_src_mac: Option<[u8; 6]>,
+    /// The Ethernet destination MAC, or `None` without an Ethernet header.
+    pub eth_dst_mac: Option<[u8; 6]>,
+    /// The IPv4 TTL or IPv6 hop limit.
+    pub ip_ttl: u8,
+    /// The IPv4 Don't Fragment bit; false for IPv6.
+    pub df: bool,
+    /// The SYN flag byte as carried, including ECE and CWR.
+    pub tcp_flags: u8,
+    /// The advertised TCP window.
+    pub window: u16,
+    /// The window scale, or `None` when absent.
+    pub window_scale: Option<u8>,
+    /// The maximum segment size, or `None` when absent.
+    pub mss: Option<u16>,
+    /// TCP option kind numbers in order of appearance, including NOP and EOL.
+    pub options: Vec<u8>,
+}
+
+/// A single mDNS message, including unsolicited announcements.
+///
+/// The EDNS OPT pseudo-record is carried in `edns`, never in `additionals`.
+/// The shared DNS `qclass` and `class` retain the mDNS QU and cache-flush
+/// bits (`0x8000`).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Mdns {
+    /// The packet sender address.
+    pub orig_addr: IpAddr,
+    /// The packet sender port.
+    pub orig_port: u16,
+    /// The packet receiver address, preserving multicast and broadcast destinations.
+    pub resp_addr: IpAddr,
+    /// The packet receiver port.
+    pub resp_port: u16,
+    /// The packet time in nanoseconds, equal to the storage-key timestamp.
+    pub start_time: i64,
+    /// The Ethernet source MAC, or `None` without an Ethernet header.
+    pub eth_src_mac: Option<[u8; 6]>,
+    /// The transaction identifier.
+    pub trans_id: u16,
+    /// The header flags word as carried (QR, opcode, AA/C, TC, T, rcode, etc.).
+    pub flags: u16,
+    /// The questions, with raw QCLASS including the mDNS QU bit (`0x8000`).
+    pub questions: Vec<DnsQuestion>,
+    /// The answers, retaining raw CLASS including the cache-flush bit (`0x8000`).
+    pub answers: Vec<DnsResourceRecord>,
+    /// The authority records, retaining raw CLASS including the cache-flush bit (`0x8000`).
+    pub authorities: Vec<DnsResourceRecord>,
+    /// The additional records, excluding OPT and retaining the CLASS cache-flush bit
+    /// (`0x8000`).
+    pub additionals: Vec<DnsResourceRecord>,
+    /// The EDNS OPT pseudo-record, never duplicated in `additionals`.
+    pub edns: Option<DnsEdns>,
+}
+
+/// A single LLMNR message, including unsolicited announcements.
+///
+/// The EDNS OPT pseudo-record is carried in `edns`, never in `additionals`.
+/// The shared DNS `qclass` and `class` retain the mDNS QU and cache-flush
+/// bits (`0x8000`).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Llmnr {
+    /// The packet sender address.
+    pub orig_addr: IpAddr,
+    /// The packet sender port.
+    pub orig_port: u16,
+    /// The packet receiver address, preserving multicast and broadcast destinations.
+    pub resp_addr: IpAddr,
+    /// The packet receiver port.
+    pub resp_port: u16,
+    /// The packet time in nanoseconds, equal to the storage-key timestamp.
+    pub start_time: i64,
+    /// The Ethernet source MAC, or `None` without an Ethernet header.
+    pub eth_src_mac: Option<[u8; 6]>,
+    /// The transaction identifier.
+    pub trans_id: u16,
+    /// The header flags word as carried (QR, opcode, AA/C, TC, T, rcode, etc.).
+    pub flags: u16,
+    /// The questions, with raw QCLASS including the mDNS QU bit (`0x8000`).
+    pub questions: Vec<DnsQuestion>,
+    /// The answers, retaining raw CLASS including the cache-flush bit (`0x8000`).
+    pub answers: Vec<DnsResourceRecord>,
+    /// The authority records, retaining raw CLASS including the cache-flush bit (`0x8000`).
+    pub authorities: Vec<DnsResourceRecord>,
+    /// The additional records, excluding OPT and retaining the CLASS cache-flush bit
+    /// (`0x8000`).
+    pub additionals: Vec<DnsResourceRecord>,
+    /// The EDNS OPT pseudo-record, never duplicated in `additionals`.
+    pub edns: Option<DnsEdns>,
+}
+
+/// A single `NetBIOS` Name Service message.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Nbns {
+    /// The packet sender address.
+    pub orig_addr: IpAddr,
+    /// The packet sender port.
+    pub orig_port: u16,
+    /// The packet receiver address, preserving multicast and broadcast destinations.
+    pub resp_addr: IpAddr,
+    /// The packet receiver port.
+    pub resp_port: u16,
+    /// The packet time in nanoseconds, equal to the storage-key timestamp.
+    pub start_time: i64,
+    /// The Ethernet source MAC, or `None` without an Ethernet header.
+    pub eth_src_mac: Option<[u8; 6]>,
+    /// The transaction identifier.
+    pub trans_id: u16,
+    /// The raw header word holding opcode, `NM_FLAGS` (including B) and rcode.
+    pub flags: u16,
+    /// The questions in message order.
+    pub questions: Vec<NbnsQuestion>,
+    /// The answer records in message order.
+    pub answers: Vec<NbnsResourceRecord>,
+    /// The authority records in message order.
+    pub authorities: Vec<NbnsResourceRecord>,
+    /// The additional records in message order.
+    pub additionals: Vec<NbnsResourceRecord>,
+}
+
+/// A `NetBIOS` Name Service question.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NbnsQuestion {
+    /// The first-level-decoded 15-byte name, with trailing spaces removed.
+    /// If the first label is not 32 bytes long or contains a byte outside
+    /// `A`–`P`, this holds that label as lossy UTF-8 and `suffix` is 0.
+    pub name: String,
+    /// The decoded 16th byte. If the first label is not 32 bytes long or
+    /// contains a byte outside `A`–`P`, this is 0 and `name` holds the
+    /// label's raw bytes decoded as lossy UTF-8.
+    pub suffix: u8,
+    /// The `NetBIOS` scope identifier.
+    pub scope: String,
+    /// The raw question type.
+    pub qtype: u16,
+    /// The raw question class.
+    pub qclass: u16,
+}
+
+/// A `NetBIOS` Name Service resource record.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NbnsResourceRecord {
+    /// The first-level-decoded 15-byte name, with trailing spaces removed.
+    /// If the first label is not 32 bytes long or contains a byte outside
+    /// `A`–`P`, this holds that label as lossy UTF-8 and `suffix` is 0.
+    pub name: String,
+    /// The decoded 16th byte. If the first label is not 32 bytes long or
+    /// contains a byte outside `A`–`P`, this is 0 and `name` holds the
+    /// label's raw bytes decoded as lossy UTF-8.
+    pub suffix: u8,
+    /// The `NetBIOS` scope identifier.
+    pub scope: String,
+    /// The raw resource record type.
+    pub rtype: u16,
+    /// The raw resource record class.
+    pub class: u16,
+    /// The time to live in seconds.
+    pub ttl: u32,
+    /// The resource record data.
+    pub data: NbnsRecordData,
+}
+
+/// `NetBIOS` Name Service resource record data.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum NbnsRecordData {
+    /// NB address entries.
+    Nb(Vec<NbAddress>),
+    /// Node status names, MAC and remaining raw statistics.
+    Nbstat {
+        /// The node's registered names.
+        names: Vec<NbstatName>,
+        /// The node's MAC address.
+        unit_id: [u8; 6],
+        /// The remaining statistics as carried.
+        statistics: Vec<u8>,
+    },
+    /// Raw RDATA when not parsed or parsing failed; undecodable NBNS owner
+    /// names instead use lossy UTF-8 and suffix 0 as documented on `NbnsQuestion`.
+    Raw(Vec<u8>),
+}
+
+/// A `NetBIOS` address entry.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NbAddress {
+    /// The address flags word as carried.
+    pub flags: u16,
+    /// The IPv4 address.
+    pub addr: Ipv4Addr,
+}
+
+/// A registered name in a `NetBIOS` node status response.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NbstatName {
+    /// The 15-byte registered name with trailing spaces removed.
+    pub name: String,
+    /// The 16th byte of the registered name.
+    pub suffix: u8,
+    /// The name flags word as carried.
+    pub flags: u16,
+}
+
+/// A single SSDP message with no headers extracted into separate fields.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Ssdp {
+    /// The packet sender address.
+    pub orig_addr: IpAddr,
+    /// The packet sender port.
+    pub orig_port: u16,
+    /// The packet receiver address, preserving multicast and broadcast destinations.
+    pub resp_addr: IpAddr,
+    /// The packet receiver port.
+    pub resp_port: u16,
+    /// The packet time in nanoseconds, equal to the storage-key timestamp.
+    pub start_time: i64,
+    /// The Ethernet source MAC, or `None` without an Ethernet header.
+    pub eth_src_mac: Option<[u8; 6]>,
+    /// The first line as carried: NOTIFY, M-SEARCH or the HTTP/1.1 response line.
+    pub start_line: String,
+    /// All headers in order of appearance, with name case as carried.
+    pub headers: Vec<SsdpHeader>,
+}
+
+/// An SSDP header with its original name case.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SsdpHeader {
+    /// The header name as carried.
+    pub name: String,
+    /// The header value as carried.
+    pub value: String,
+}
+
+/// A single `DHCPv6` message, including all relay layers.
+///
+/// Relay-Forward and Relay-Reply form one record with the relay layers in
+/// `relays` and the innermost message in the remaining fields.
+/// Each scope (message, `IA_NA`, IAADDR, `IA_PD`, IAPREFIX) holds its own Status
+/// Code in `status` and other options in `options`; nothing moves up a scope.
+/// When a scope has multiple Status Codes, the first is in `status` and the
+/// rest remain raw in that scope's `options`.
+/// An `IA_NA`, `IA_PD`, IAADDR or IAPREFIX shorter than its fixed part stays
+/// whole and raw in the enclosing scope's `options`.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Dhcpv6 {
+    /// The packet sender address.
+    pub orig_addr: IpAddr,
+    /// The packet sender port.
+    pub orig_port: u16,
+    /// The packet receiver address, preserving multicast and broadcast destinations.
+    pub resp_addr: IpAddr,
+    /// The packet receiver port.
+    pub resp_port: u16,
+    /// The packet time in nanoseconds, equal to the storage-key timestamp.
+    pub start_time: i64,
+    /// The Ethernet source MAC, or `None` without an Ethernet header.
+    pub eth_src_mac: Option<[u8; 6]>,
+    /// The relay layers, outermost first; the remaining fields describe the innermost message.
+    pub relays: Vec<Dhcpv6Relay>,
+    /// The innermost message type.
+    pub msg_type: u8,
+    /// The innermost message transaction identifier (24 bits).
+    pub transaction_id: u32,
+    /// The option 1 value as carried, empty when absent.
+    pub client_duid: Vec<u8>,
+    /// The option 2 value as carried, empty when absent.
+    pub server_duid: Vec<u8>,
+    /// The message-level `IA_NA` options (3); options shorter than the fixed part stay raw in
+    /// `options`.
+    pub ia_na: Vec<Dhcpv6Ia>,
+    /// The message-level `IA_PD` options (25); options shorter than the fixed part stay raw in
+    /// `options`.
+    pub ia_pd: Vec<Dhcpv6IaPd>,
+    /// The first message-level Status Code (13), never one from a nested scope.
+    pub status: Option<Dhcpv6Status>,
+    /// Other message-level options in order, including extra Status Codes and whole truncated
+    /// IAs; nested options stay in their own scope.
+    pub options: Vec<Dhcpv6Option>,
+}
+
+/// A `DHCPv6` relay layer.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Dhcpv6Relay {
+    /// The relay message type.
+    pub msg_type: u8,
+    /// The relay hop count.
+    pub hop_count: u8,
+    /// The relay link address.
+    pub link_addr: Ipv6Addr,
+    /// The relay peer address.
+    pub peer_addr: Ipv6Addr,
+    /// This relay message's options in order, excluding the relayed message.
+    pub options: Vec<Dhcpv6Option>,
+}
+
+/// A `DHCPv6` `IA_NA` option (3) with its own status and options.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Dhcpv6Ia {
+    /// The identity association identifier.
+    pub iaid: u32,
+    /// The renewal time in seconds.
+    pub t1: u32,
+    /// The rebinding time in seconds.
+    pub t2: u32,
+    /// IAADDR options (5); any shorter than their fixed part stay whole and raw in this scope's
+    /// `options`.
+    pub addresses: Vec<Dhcpv6Address>,
+    /// The first Status Code in this scope; extra Status Codes stay raw in this scope's
+    /// `options`, and nothing moves up a scope.
+    pub status: Option<Dhcpv6Status>,
+    /// Other options in this scope in order, including extra Status Codes; nothing moves up to
+    /// an enclosing scope.
+    pub options: Vec<Dhcpv6Option>,
+}
+
+/// A `DHCPv6` IAADDR option (5) with its own status and options.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Dhcpv6Address {
+    /// The assigned IPv6 address.
+    pub addr: Ipv6Addr,
+    /// The preferred lifetime in seconds.
+    pub preferred_lifetime: u32,
+    /// The valid lifetime in seconds.
+    pub valid_lifetime: u32,
+    /// The first Status Code in this scope; extra Status Codes stay raw in this scope's
+    /// `options`, and nothing moves up a scope.
+    pub status: Option<Dhcpv6Status>,
+    /// Other options in this scope in order, including extra Status Codes; nothing moves up to
+    /// an enclosing scope.
+    pub options: Vec<Dhcpv6Option>,
+}
+
+/// A `DHCPv6` `IA_PD` option (25) with its own status and options.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Dhcpv6IaPd {
+    /// The identity association identifier.
+    pub iaid: u32,
+    /// The renewal time in seconds.
+    pub t1: u32,
+    /// The rebinding time in seconds.
+    pub t2: u32,
+    /// IAPREFIX options (26); any shorter than their fixed part stay whole and raw in this
+    /// scope's `options`.
+    pub prefixes: Vec<Dhcpv6Prefix>,
+    /// The first Status Code in this scope; extra Status Codes stay raw in this scope's
+    /// `options`, and nothing moves up a scope.
+    pub status: Option<Dhcpv6Status>,
+    /// Other options in this scope in order, including extra Status Codes; nothing moves up to
+    /// an enclosing scope.
+    pub options: Vec<Dhcpv6Option>,
+}
+
+/// A `DHCPv6` IAPREFIX option (26) with its own status and options.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Dhcpv6Prefix {
+    /// The delegated IPv6 prefix.
+    pub prefix: Ipv6Addr,
+    /// The prefix length in bits.
+    pub prefix_len: u8,
+    /// The preferred lifetime in seconds.
+    pub preferred_lifetime: u32,
+    /// The valid lifetime in seconds.
+    pub valid_lifetime: u32,
+    /// The first Status Code in this scope; extra Status Codes stay raw in this scope's
+    /// `options`, and nothing moves up a scope.
+    pub status: Option<Dhcpv6Status>,
+    /// Other options in this scope in order, including extra Status Codes; nothing moves up to
+    /// an enclosing scope.
+    pub options: Vec<Dhcpv6Option>,
+}
+
+/// A `DHCPv6` Status Code option (13).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Dhcpv6Status {
+    /// The status code.
+    pub code: u16,
+    /// The status message decoded as lossy UTF-8.
+    pub message: String,
+}
+
+/// A `DHCPv6` option retained as carried.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Dhcpv6Option {
+    /// The option code.
+    pub code: u16,
+    /// The raw option value.
+    pub data: Vec<u8>,
+}
+
+fn display_json_list<T: Serialize>(values: &[T]) -> Result<String, std::fmt::Error> {
+    if values.is_empty() {
+        Ok("-".to_string())
+    } else {
+        serde_json::to_string(values).map_err(|_| std::fmt::Error)
+    }
+}
+
+fn display_json_option<T: Serialize>(value: Option<&T>) -> Result<String, std::fmt::Error> {
+    match value {
+        Some(value) => serde_json::to_string(value).map_err(|_| std::fmt::Error),
+        None => Ok("-".to_string()),
+    }
+}
+
+impl Display for TcpSyn {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            self.orig_addr,
+            self.orig_port,
+            self.resp_addr,
+            self.resp_port,
+            convert_time_format(self.start_time),
+            display_mac(self.eth_src_mac.as_ref()),
+            display_mac(self.eth_dst_mac.as_ref()),
+            self.ip_ttl,
+            self.df,
+            self.tcp_flags,
+            self.window,
+            self.window_scale
+                .map_or_else(|| "-".to_string(), |value| value.to_string()),
+            self.mss
+                .map_or_else(|| "-".to_string(), |value| value.to_string()),
+            display_json_list(&self.options)?,
+        )
+    }
+}
+
+impl ResponseRangeData for TcpSyn {
+    fn response_data(&self, timestamp: i64, sensor: &str) -> Result<Vec<u8>, bincode::Error> {
+        let row = format!("{}\t{sensor}\t{self}", convert_time_format(timestamp));
+        bincode::serialize(&Some((timestamp, sensor, row.as_bytes())))
+    }
+}
+
+impl Display for Mdns {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            self.orig_addr,
+            self.orig_port,
+            self.resp_addr,
+            self.resp_port,
+            convert_time_format(self.start_time),
+            display_mac(self.eth_src_mac.as_ref()),
+            self.trans_id,
+            self.flags,
+            display_json_list(&self.questions)?,
+            display_json_list(&self.answers)?,
+            display_json_list(&self.authorities)?,
+            display_json_list(&self.additionals)?,
+            display_json_option(self.edns.as_ref())?,
+        )
+    }
+}
+
+impl ResponseRangeData for Mdns {
+    fn response_data(&self, timestamp: i64, sensor: &str) -> Result<Vec<u8>, bincode::Error> {
+        let row = format!("{}\t{sensor}\t{self}", convert_time_format(timestamp));
+        bincode::serialize(&Some((timestamp, sensor, row.as_bytes())))
+    }
+}
+
+impl Display for Llmnr {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            self.orig_addr,
+            self.orig_port,
+            self.resp_addr,
+            self.resp_port,
+            convert_time_format(self.start_time),
+            display_mac(self.eth_src_mac.as_ref()),
+            self.trans_id,
+            self.flags,
+            display_json_list(&self.questions)?,
+            display_json_list(&self.answers)?,
+            display_json_list(&self.authorities)?,
+            display_json_list(&self.additionals)?,
+            display_json_option(self.edns.as_ref())?,
+        )
+    }
+}
+
+impl ResponseRangeData for Llmnr {
+    fn response_data(&self, timestamp: i64, sensor: &str) -> Result<Vec<u8>, bincode::Error> {
+        let row = format!("{}\t{sensor}\t{self}", convert_time_format(timestamp));
+        bincode::serialize(&Some((timestamp, sensor, row.as_bytes())))
+    }
+}
+
+impl Display for Nbns {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            self.orig_addr,
+            self.orig_port,
+            self.resp_addr,
+            self.resp_port,
+            convert_time_format(self.start_time),
+            display_mac(self.eth_src_mac.as_ref()),
+            self.trans_id,
+            self.flags,
+            display_json_list(&self.questions)?,
+            display_json_list(&self.answers)?,
+            display_json_list(&self.authorities)?,
+            display_json_list(&self.additionals)?,
+        )
+    }
+}
+
+impl ResponseRangeData for Nbns {
+    fn response_data(&self, timestamp: i64, sensor: &str) -> Result<Vec<u8>, bincode::Error> {
+        let row = format!("{}\t{sensor}\t{self}", convert_time_format(timestamp));
+        bincode::serialize(&Some((timestamp, sensor, row.as_bytes())))
+    }
+}
+
+impl Display for Ssdp {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            self.orig_addr,
+            self.orig_port,
+            self.resp_addr,
+            self.resp_port,
+            convert_time_format(self.start_time),
+            display_mac(self.eth_src_mac.as_ref()),
+            sanitize_csv_field(&self.start_line),
+            display_json_list(&self.headers)?,
+        )
+    }
+}
+
+impl ResponseRangeData for Ssdp {
+    fn response_data(&self, timestamp: i64, sensor: &str) -> Result<Vec<u8>, bincode::Error> {
+        let row = format!("{}\t{sensor}\t{self}", convert_time_format(timestamp));
+        bincode::serialize(&Some((timestamp, sensor, row.as_bytes())))
+    }
+}
+
+impl Display for Dhcpv6 {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            self.orig_addr,
+            self.orig_port,
+            self.resp_addr,
+            self.resp_port,
+            convert_time_format(self.start_time),
+            display_mac(self.eth_src_mac.as_ref()),
+            display_json_list(&self.relays)?,
+            self.msg_type,
+            self.transaction_id,
+            bytes_to_hex_or_default(&self.client_duid),
+            bytes_to_hex_or_default(&self.server_duid),
+            display_json_list(&self.ia_na)?,
+            display_json_list(&self.ia_pd)?,
+            display_json_option(self.status.as_ref())?,
+            display_json_list(&self.options)?,
+        )
+    }
+}
+
+impl ResponseRangeData for Dhcpv6 {
+    fn response_data(&self, timestamp: i64, sensor: &str) -> Result<Vec<u8>, bincode::Error> {
+        let row = format!("{}\t{sensor}\t{self}", convert_time_format(timestamp));
+        bincode::serialize(&Some((timestamp, sensor, row.as_bytes())))
+    }
+}
+
+#[cfg(test)]
+mod discovery_tests;
 
 #[cfg(test)]
 mod tests {

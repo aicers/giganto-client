@@ -109,6 +109,18 @@ pub enum RawEventKind {
     Amsi = 84,
     #[strum(serialize = "endpoint_etw")]
     Etw = 85,
+    /// A `TcpSyn` raw record.
+    TcpSyn = 71,
+    /// A `Mdns` raw record.
+    Mdns = 72,
+    /// A `Nbns` raw record.
+    Nbns = 73,
+    /// A `Ssdp` raw record.
+    Ssdp = 74,
+    /// A `Dhcpv6` raw record.
+    Dhcpv6 = 75,
+    /// A `Llmnr` raw record.
+    Llmnr = 76,
 }
 
 #[test]
@@ -357,6 +369,12 @@ fn test_fixed_record_kinds_wire_contract() {
         ),
         (RawEventKind::Amsi, 84, &["endpoint_amsi"], [55, 0, 0, 0]),
         (RawEventKind::Etw, 85, &["endpoint_etw"], [56, 0, 0, 0]),
+        (RawEventKind::TcpSyn, 71, &["tcp_syn"], [57, 0, 0, 0]),
+        (RawEventKind::Mdns, 72, &["mdns"], [58, 0, 0, 0]),
+        (RawEventKind::Nbns, 73, &["nbns"], [59, 0, 0, 0]),
+        (RawEventKind::Ssdp, 74, &["ssdp"], [60, 0, 0, 0]),
+        (RawEventKind::Dhcpv6, 75, &["dhcpv6"], [61, 0, 0, 0]),
+        (RawEventKind::Llmnr, 76, &["llmnr"], [62, 0, 0, 0]),
     ];
     let mut numbers = HashSet::new();
     let mut names_seen = HashSet::new();
