@@ -382,10 +382,10 @@ fn display_dns_records(records: &[DnsResourceRecord]) -> Result<String, std::fmt
 
 impl Display for Dns {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
-        let edns = self.edns.as_ref().map_or_else(
-            || Ok("-".to_string()),
-            |edns| serde_json::to_string(edns).map_err(|_| std::fmt::Error),
-        )?;
+        let edns = match &self.edns {
+            Some(edns) => serde_json::to_string(edns).map_err(|_| std::fmt::Error)?,
+            None => "-".to_string(),
+        };
         write!(
             f,
             "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -2790,6 +2790,45 @@ mod tests {
     }
 
     #[test]
+    fn test_dns_json_preserves_text_and_edns_without_options() {
+        let text = "imported\ttext\nwith\rcommas, quotes\" and \\slashes";
+        let dns = Dns {
+            answers: vec![DnsResourceRecord {
+                name: "owner\tname\n\"\\".to_string(),
+                rtype: 0,
+                class: 0x8001,
+                ttl: 0,
+                data: DnsRecordData::Text(text.to_string()),
+            }],
+            edns: Some(DnsEdns {
+                udp_payload_size: 512,
+                extended_rcode: 0,
+                version: 0,
+                dnssec_ok: false,
+                options: vec![],
+            }),
+            ..fixtures::dns()
+        };
+        for (fields, offset) in [
+            (display_fields(&dns), 0),
+            (response_fields(&dns, 1000, "dns-sensor"), 2),
+        ] {
+            assert_eq!(fields.len(), 27 + offset);
+            let column = fields.get(23 + offset).unwrap();
+            assert!(!column.contains(['\t', '\n', '\r']));
+            let decoded: Vec<DnsResourceRecord> = serde_json::from_str(column).unwrap();
+            assert_eq!(decoded, dns.answers);
+            let edns_column = fields.get(26 + offset).unwrap();
+            assert_eq!(
+                edns_column,
+                r#"{"udp_payload_size":512,"extended_rcode":0,"version":0,"dnssec_ok":false,"options":[]}"#
+            );
+            let decoded: Option<DnsEdns> = serde_json::from_str(edns_column).unwrap();
+            assert_eq!(decoded, dns.edns);
+        }
+    }
+
+    #[test]
     fn test_malformed_dns_response_data_envelope() {
         let malformed = MalformedDns {
             orig_addr: "10.0.0.1".parse().unwrap(),
@@ -4133,10 +4172,15 @@ mod tests {
             ..fixtures::radius()
         };
 
-        let fields = display_fields(&radius);
-        assert_eq!(fields.len(), 31);
-        assert_field_values(&fields, &[(25, "0"), (26, "0.0.0.0")]);
-        assert_placeholder_fields(&fields, &[16, 17, 18, 21, 22, 27, 28, 29, 30]);
+        for (fields, offset) in [
+            (display_fields(&radius), 0),
+            (response_fields(&radius, 14_000, "radius-sensor"), 2),
+        ] {
+            assert_eq!(fields.len(), 31 + offset);
+            assert_field_values(&fields, &[(25 + offset, "0"), (26 + offset, "0.0.0.0")]);
+            let empty_columns = [16, 17, 18, 21, 22, 27, 28, 29, 30].map(|index| index + offset);
+            assert_placeholder_fields(&fields, &empty_columns);
+        }
     }
 
     #[test]
