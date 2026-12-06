@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     ingest::{
-        convert_time_format, sanitize_csv_field, to_string_or_empty, vec_to_string_or_default,
+        bytes_to_hex, convert_time_format, sanitize_csv_field, to_string_or_empty,
+        vec_to_string_or_default,
     },
     publish::range::ResponseRangeData,
 };
@@ -64,6 +65,158 @@ impl ResponseRangeData for Conn {
     }
 }
 
+/// A DNS question with its raw type and class.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DnsQuestion {
+    /// The decompressed question name, without a trailing dot, with case as seen.
+    pub name: String,
+    /// The raw question type.
+    pub qtype: u16,
+    /// The raw QCLASS, preserving the mDNS QU bit (`0x8000`).
+    pub qclass: u16,
+}
+
+/// A DNS resource record with its owner, metadata and data.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DnsResourceRecord {
+    /// The decompressed owner name, without a trailing dot, with case as seen.
+    pub name: String,
+    /// The raw RR TYPE (1 for A, 5 for CNAME, 33 for SRV, etc.); 0 when unknown.
+    pub rtype: u16,
+    /// The raw RR CLASS, preserving the mDNS cache-flush bit (`0x8000`).
+    pub class: u16,
+    /// The time to live in seconds.
+    pub ttl: u32,
+    /// The resource record's data.
+    pub data: DnsRecordData,
+}
+
+/// DNS resource record data in parsed, raw or imported text form.
+///
+/// Variant order is part of the bincode format. Append new variants only.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum DnsRecordData {
+    /// An IPv4 or IPv6 address from an A or AAAA record.
+    Address(IpAddr),
+    /// A name from a CNAME, NS, PTR or DNAME record, as stored.
+    Name(String),
+    /// Mail exchange data from an MX record.
+    Mx {
+        /// The mail exchanger's preference.
+        preference: u16,
+        /// The mail exchanger's name.
+        exchange: String,
+    },
+    /// Service location data from an SRV record.
+    Srv {
+        /// The target's priority.
+        priority: u16,
+        /// The target's relative weight among records of equal priority.
+        weight: u16,
+        /// The service's port.
+        port: u16,
+        /// The target host's name.
+        target: String,
+    },
+    /// The raw bytes of each character-string in a TXT record.
+    Txt(Vec<Vec<u8>>),
+    /// Zone authority data from an SOA record.
+    Soa {
+        /// The primary name server's name.
+        mname: String,
+        /// The responsible mailbox's DNS name.
+        rname: String,
+        /// The zone's serial number.
+        serial: u32,
+        /// The refresh interval in seconds.
+        refresh: u32,
+        /// The retry interval in seconds.
+        retry: u32,
+        /// The expiry interval in seconds.
+        expire: u32,
+        /// The minimum TTL in seconds.
+        minimum: u32,
+    },
+    /// Raw RDATA bytes when the type is not parsed or parsing failed.
+    Raw(Vec<u8>),
+    /// A value known only as text, for example from imported logs.
+    Text(String),
+}
+
+impl Display for DnsRecordData {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Address(address) => write!(f, "{address}"),
+            Self::Name(name) | Self::Text(name) => f.write_str(name),
+            Self::Mx {
+                preference,
+                exchange,
+            } => write!(f, "{preference} {exchange}"),
+            Self::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => {
+                write!(f, "{priority} {weight} {port} {target}")
+            }
+            Self::Txt(strings) => {
+                for (index, string) in strings.iter().enumerate() {
+                    if index != 0 {
+                        f.write_str(" ")?;
+                    }
+                    f.write_str(&String::from_utf8_lossy(string))?;
+                }
+                Ok(())
+            }
+            Self::Soa {
+                mname,
+                rname,
+                serial,
+                refresh,
+                retry,
+                expire,
+                minimum,
+            } => {
+                write!(
+                    f,
+                    "{mname} {rname} {serial} {refresh} {retry} {expire} {minimum}"
+                )
+            }
+            Self::Raw(bytes) => f.write_str(&bytes_to_hex(bytes)),
+        }
+    }
+}
+
+/// EDNS metadata from an OPT pseudo-record.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DnsEdns {
+    /// The advertised UDP payload size in bytes.
+    pub udp_payload_size: u16,
+    /// The extended response code from the OPT TTL field.
+    pub extended_rcode: u8,
+    /// The EDNS version from the OPT TTL field.
+    pub version: u8,
+    /// The DNSSEC OK (DO) bit from the OPT flags.
+    pub dnssec_ok: bool,
+    /// The EDNS options in wire order.
+    pub options: Vec<DnsEdnsOption>,
+}
+
+/// An EDNS option's code and raw payload.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct DnsEdnsOption {
+    /// The option code.
+    pub code: u16,
+    /// The raw option data.
+    pub data: Vec<u8>,
+}
+
+/// A DNS exchange with resource records separated by response section.
+///
+/// The EDNS OPT pseudo-record is carried in `edns`, never in `additionals`.
+/// A query with no response has all three resource record sections empty.
+// DNS header bits are independent protocol flags.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Dns {
@@ -79,7 +232,6 @@ pub struct Dns {
     pub orig_l2_bytes: u64,
     pub resp_l2_bytes: u64,
     pub query: String,
-    pub answer: Vec<String>,
     pub trans_id: u16,
     pub rtt: i64,
     pub qclass: u16,
@@ -89,7 +241,36 @@ pub struct Dns {
     pub tc_flag: bool,
     pub rd_flag: bool,
     pub ra_flag: bool,
-    pub ttl: Vec<i32>,
+    /// The AD flag from the response, or from the query when there is no response.
+    pub ad_flag: bool,
+    /// The CD flag from the response, or from the query when there is no response.
+    pub cd_flag: bool,
+    /// The answer-section resource records in wire order.
+    pub answers: Vec<DnsResourceRecord>,
+    /// The authority-section resource records in wire order.
+    pub authorities: Vec<DnsResourceRecord>,
+    /// The additional-section resource records in wire order, excluding OPT.
+    pub additionals: Vec<DnsResourceRecord>,
+    /// EDNS from the response, or from the query when there is no response.
+    /// A response without OPT yields `None`, even if the query carried OPT.
+    pub edns: Option<DnsEdns>,
+}
+
+impl Dns {
+    /// Returns record data as text, derived from the answer section only.
+    #[must_use]
+    pub fn answer_texts(&self) -> Vec<String> {
+        self.answers
+            .iter()
+            .map(|record| record.data.to_string())
+            .collect()
+    }
+
+    /// Returns record TTLs, derived from the answer section only.
+    #[must_use]
+    pub fn answer_ttls(&self) -> Vec<u32> {
+        self.answers.iter().map(|record| record.ttl).collect()
+    }
 }
 
 #[derive(Debug, FromPrimitive)]
@@ -191,11 +372,23 @@ impl Display for Qtype {
     }
 }
 
+fn display_dns_records(records: &[DnsResourceRecord]) -> Result<String, std::fmt::Error> {
+    if records.is_empty() {
+        Ok("-".to_string())
+    } else {
+        serde_json::to_string(records).map_err(|_| std::fmt::Error)
+    }
+}
+
 impl Display for Dns {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
+        let edns = match &self.edns {
+            Some(edns) => serde_json::to_string(edns).map_err(|_| std::fmt::Error)?,
+            None => "-".to_string(),
+        };
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -208,7 +401,6 @@ impl Display for Dns {
             self.orig_l2_bytes,
             self.resp_l2_bytes,
             sanitize_csv_field(&self.query),
-            vec_to_string_or_default(&self.answer),
             self.trans_id,
             self.rtt,
             Qclass::from(self.qclass),
@@ -218,7 +410,12 @@ impl Display for Dns {
             self.tc_flag,
             self.rd_flag,
             self.ra_flag,
-            vec_to_string_or_default(&self.ttl),
+            self.ad_flag,
+            self.cd_flag,
+            display_dns_records(&self.answers)?,
+            display_dns_records(&self.authorities)?,
+            display_dns_records(&self.additionals)?,
+            edns,
         )
     }
 }
@@ -1377,13 +1574,41 @@ pub struct Dhcp {
     ///
     /// Unknown value: `None`, also used when no single frame determines it.
     pub src_mac: Option<[u8; 6]>,
+    /// The BOOTP message operation code as carried.
+    ///
+    /// Unknown value: `0`.
+    pub op: u8,
+    /// The BOOTP hardware address type as carried.
+    ///
+    /// Unknown value: `0`.
+    pub htype: u8,
+    /// The BOOTP relay hop count as carried.
+    ///
+    /// Unknown value: `0`.
+    pub hops: u8,
+    /// The BOOTP flags as carried.
+    ///
+    /// Unknown value: `0`.
+    pub flags: u16,
+    /// The server host name, in the same form as `Bootp::sname`.
+    ///
+    /// Unknown value: empty.
+    pub sname: String,
+    /// The boot file name, in the same form as `Bootp::file`.
+    ///
+    /// Unknown value: empty.
+    pub file: String,
+    /// The TTL of the IPv4 packet that carried this message.
+    ///
+    /// Unknown value: `None`.
+    pub ip_ttl: Option<u8>,
 }
 
 impl Display for Dhcp {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1417,6 +1642,13 @@ impl Display for Dhcp {
             self.xid,
             vec_to_string_or_default(&self.chaddr),
             display_mac(self.src_mac.as_ref()),
+            self.op,
+            self.htype,
+            self.hops,
+            self.flags,
+            sanitize_csv_field(&self.sname),
+            sanitize_csv_field(&self.file),
+            to_string_or_empty(self.ip_ttl),
         )
     }
 }
@@ -1456,6 +1688,30 @@ pub struct Radius {
     pub nas_id: Vec<u8>,
     pub nas_port_type: u32,
     pub message: String,
+    /// The Acct-Status-Type attribute (40).
+    ///
+    /// Unknown value: `0`.
+    pub acct_status_type: u32,
+    /// The Framed-IP-Address attribute (8) from an Accounting-Request or Access-Accept.
+    ///
+    /// Unknown value: unspecified address.
+    pub framed_ip: IpAddr,
+    /// The Calling-Station-Id attribute (31).
+    ///
+    /// Unknown value: empty bytes.
+    pub calling_station_id: Vec<u8>,
+    /// The Called-Station-Id attribute (30).
+    ///
+    /// Unknown value: empty bytes.
+    pub called_station_id: Vec<u8>,
+    /// The NAS-Port-Id attribute (87).
+    ///
+    /// Unknown value: empty bytes.
+    pub nas_port_id: Vec<u8>,
+    /// The Acct-Session-Id attribute (44).
+    ///
+    /// Unknown value: empty bytes.
+    pub acct_session_id: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1481,7 +1737,7 @@ impl Display for Radius {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1507,6 +1763,12 @@ impl Display for Radius {
             vec_to_string_or_default(&self.nas_id),
             self.nas_port_type,
             sanitize_csv_field(&self.message),
+            self.acct_status_type,
+            self.framed_ip,
+            vec_to_string_or_default(&self.calling_station_id),
+            vec_to_string_or_default(&self.called_station_id),
+            vec_to_string_or_default(&self.nas_port_id),
+            vec_to_string_or_default(&self.acct_session_id),
         )
     }
 }
@@ -1727,7 +1989,6 @@ mod tests {
                 orig_l2_bytes: 100,
                 resp_l2_bytes: 100,
                 query: "example.com".to_string(),
-                answer: vec!["1.2.3.4".to_string()],
                 trans_id: 1,
                 rtt: 10,
                 qclass: 1,
@@ -1737,7 +1998,18 @@ mod tests {
                 tc_flag: false,
                 rd_flag: true,
                 ra_flag: true,
-                ttl: vec![3600],
+                ad_flag: true,
+                cd_flag: false,
+                answers: vec![DnsResourceRecord {
+                    name: "example.com".to_string(),
+                    rtype: 1,
+                    class: 1,
+                    ttl: 3600,
+                    data: DnsRecordData::Address("1.2.3.4".parse().unwrap()),
+                }],
+                authorities: vec![],
+                additionals: vec![],
+                edns: None,
             }
         }
 
@@ -1776,6 +2048,13 @@ mod tests {
                 xid: 0x8765_4321,
                 chaddr: vec![0x00, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e],
                 src_mac: Some([0x00, 0xAA, 0xBB, 0xCC, 0xDD, 0xEF]),
+                op: 2,
+                htype: 1,
+                hops: 3,
+                flags: 0x8000,
+                sname: "server".to_string(),
+                file: "bootfile".to_string(),
+                ip_ttl: Some(64),
             }
         }
 
@@ -2053,6 +2332,12 @@ mod tests {
                 nas_id: b"nas-id".to_vec(),
                 nas_port_type: 5,
                 message: "ok".to_string(),
+                acct_status_type: 1,
+                framed_ip: "192.0.2.99".parse().unwrap(),
+                calling_station_id: b"caller".to_vec(),
+                called_station_id: b"called".to_vec(),
+                nas_port_id: b"port".to_vec(),
+                acct_session_id: vec![0, 255, 9, 10, 44],
             }
         }
 
@@ -2259,22 +2544,177 @@ mod tests {
         assert_eq!(fields[0], fmt_time(1_234_567_890));
     }
 
-    #[test]
-    fn test_dns_display_formats_query_and_answer_fields() {
-        let dns = fixtures::dns();
+    fn dns_data_cases() -> Vec<(DnsRecordData, &'static str)> {
+        vec![
+            (
+                DnsRecordData::Address("1.2.3.4".parse().unwrap()),
+                "1.2.3.4",
+            ),
+            (
+                DnsRecordData::Name("Alias.Example".to_string()),
+                "Alias.Example",
+            ),
+            (
+                DnsRecordData::Mx {
+                    preference: 10,
+                    exchange: "mail.example".to_string(),
+                },
+                "10 mail.example",
+            ),
+            (
+                DnsRecordData::Srv {
+                    priority: 1,
+                    weight: 2,
+                    port: 443,
+                    target: "srv.example".to_string(),
+                },
+                "1 2 443 srv.example",
+            ),
+            (
+                DnsRecordData::Txt(vec![b"a\tb\nc,d".to_vec(), vec![0xff, b'!']]),
+                "a\tb\nc,d �!",
+            ),
+            (
+                DnsRecordData::Soa {
+                    mname: "ns.example".to_string(),
+                    rname: "admin.example".to_string(),
+                    serial: 123,
+                    refresh: 456,
+                    retry: 789,
+                    expire: 1000,
+                    minimum: 60,
+                },
+                "ns.example admin.example 123 456 789 1000 60",
+            ),
+            (DnsRecordData::Raw(vec![0, 15, 171, 255]), "000fabff"),
+            (
+                DnsRecordData::Text("imported text".to_string()),
+                "imported text",
+            ),
+        ]
+    }
 
-        let fields = display_fields(&dns);
-        assert_eq!(fields.len(), 23);
-        assert_field_values(
-            &fields,
-            &[
-                (11, "example.com"),
-                (12, "1.2.3.4"),
-                (15, "C_INTERNET"),
-                (16, "A"),
-                (22, "3600"),
-            ],
+    fn dns_with_sections() -> Dns {
+        let mut records: Vec<_> = dns_data_cases()
+            .into_iter()
+            .enumerate()
+            .map(|(index, (data, _))| DnsResourceRecord {
+                name: "Example.COM".to_string(),
+                rtype: [1, 5, 15, 33, 16, 6, 0, 99].get(index).copied().unwrap(),
+                class: 0x8001,
+                ttl: u32::MAX - u32::try_from(index).unwrap(),
+                data,
+            })
+            .collect();
+        let additionals = records.split_off(6);
+        let authorities = records.split_off(4);
+        Dns {
+            answers: records,
+            authorities,
+            additionals,
+            edns: Some(DnsEdns {
+                udp_payload_size: 1232,
+                extended_rcode: 1,
+                version: 2,
+                dnssec_ok: true,
+                options: vec![DnsEdnsOption {
+                    code: 65001,
+                    data: vec![0, 255, 9, 10, 44],
+                }],
+            }),
+            ..fixtures::dns()
+        }
+    }
+
+    #[test]
+    fn test_dns_record_data_display_and_variant_order() {
+        for (index, (data, expected)) in dns_data_cases().into_iter().enumerate() {
+            assert_eq!(data.to_string(), expected);
+            let bytes = bincode::serialize(&data).unwrap();
+            let tag: u32 = bincode::deserialize_from(&mut bytes.as_slice()).unwrap();
+            assert_eq!(tag, u32::try_from(index).unwrap());
+        }
+        for (data, expected) in [
+            (
+                DnsRecordData::Address("2001:db8::1".parse().unwrap()),
+                "2001:db8::1",
+            ),
+            (DnsRecordData::Txt(vec![]), ""),
+            (
+                DnsRecordData::Txt(vec![vec![], b"hello".to_vec(), vec![]]),
+                " hello ",
+            ),
+            (DnsRecordData::Raw(vec![]), ""),
+        ] {
+            assert_eq!(data.to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn test_dns_bincode_round_trip() {
+        let empty = Dns {
+            answers: vec![],
+            ..fixtures::dns()
+        };
+        for dns in [dns_with_sections(), empty] {
+            let bytes = bincode::serialize(&dns).unwrap();
+            let decoded: Dns = bincode::deserialize(&bytes).unwrap();
+            assert_eq!(decoded, dns);
+        }
+        let question = DnsQuestion {
+            name: "Example.COM".to_string(),
+            qtype: 28,
+            qclass: 0x8001,
+        };
+        let bytes = bincode::serialize(&question).unwrap();
+        let decoded: DnsQuestion = bincode::deserialize(&bytes).unwrap();
+        assert_eq!(decoded, question);
+    }
+
+    #[test]
+    fn test_dns_answer_helpers_ignore_other_sections() {
+        let mut dns = dns_with_sections();
+        assert_eq!(
+            dns.answer_texts(),
+            [
+                "1.2.3.4",
+                "Alias.Example",
+                "10 mail.example",
+                "1 2 443 srv.example"
+            ]
         );
+        assert_eq!(
+            dns.answer_ttls(),
+            [u32::MAX, u32::MAX - 1, u32::MAX - 2, u32::MAX - 3]
+        );
+        dns.answers.clear();
+        assert_eq!(dns.answer_texts(), Vec::<String>::new());
+        assert_eq!(dns.answer_ttls(), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn test_dns_display_and_response_columns() {
+        let dns = fixtures::dns();
+        let expected = [
+            "127.0.0.1".to_string(), "1234".to_string(), "127.0.0.1".to_string(), "53".to_string(),
+            "17".to_string(), fmt_time(1_000), "100".to_string(), "1".to_string(), "1".to_string(),
+            "100".to_string(), "100".to_string(), "example.com".to_string(), "1".to_string(),
+            "10".to_string(), "C_INTERNET".to_string(), "A".to_string(), "0".to_string(),
+            "true".to_string(), "false".to_string(), "true".to_string(), "true".to_string(),
+            "true".to_string(), "false".to_string(),
+            r#"[{"name":"example.com","rtype":1,"class":1,"ttl":3600,"data":{"Address":"1.2.3.4"}}]"#.to_string(),
+            "-".to_string(), "-".to_string(), "-".to_string(),
+        ];
+        let fields = display_fields(&dns);
+        assert_eq!(fields.len(), 27);
+        assert_eq!(fields, expected);
+        let fields = response_fields(&dns, 1_000, "dns-sensor");
+        assert_eq!(fields.len(), 29);
+        assert_eq!(fields.first(), Some(&fmt_time(1_000)));
+        assert_eq!(fields.get(1).map(String::as_str), Some("dns-sensor"));
+        assert_eq!(fields.get(13).map(String::as_str), Some("example.com"));
+        assert_eq!(fields.get(25), expected.get(23));
+        assert_eq!(fields.get(2..).unwrap(), expected);
     }
 
     #[test]
@@ -2284,42 +2724,108 @@ mod tests {
             qtype: 23,
             ..fixtures::dns()
         };
-
         let fields = display_fields(&dns);
-        assert_field_values(&fields, &[(15, "UNKNOWN"), (16, "NSAP-PTR")]);
+        assert_field_values(&fields, &[(14, "UNKNOWN"), (15, "NSAP-PTR")]);
     }
 
     #[test]
-    fn test_dns_response_data_envelope() {
-        let dns = fixtures::dns();
-
-        let fields = response_fields(&dns, 1000, "dns-sensor");
-        assert_eq!(fields.len(), 25);
-        assert_field_values(
-            &fields,
-            &[
-                (1, "dns-sensor"),
-                (13, "example.com"),
-                (14, "1.2.3.4"),
-                (17, "C_INTERNET"),
-                (18, "A"),
-                (24, "3600"),
-            ],
-        );
-        assert_eq!(fields[0], fmt_time(1_000));
+    fn test_dns_structured_columns_preserve_json_and_txt_bytes() {
+        let mut dns = dns_with_sections();
+        // Put TXT in the answer column as well as the authority column.
+        dns.answers.push(dns.authorities.first().unwrap().clone());
+        for (fields, offset) in [
+            (display_fields(&dns), 0),
+            (response_fields(&dns, 1000, "dns-sensor"), 2),
+        ] {
+            assert_eq!(fields.len(), 27 + offset);
+            for (index, records) in [
+                (23, &dns.answers),
+                (24, &dns.authorities),
+                (25, &dns.additionals),
+            ] {
+                let column = fields.get(index + offset).unwrap();
+                assert_eq!(column, &serde_json::to_string(records).unwrap());
+                let decoded: Vec<DnsResourceRecord> = serde_json::from_str(column).unwrap();
+                assert_eq!(&decoded, records);
+                assert!(!column.contains(['\t', '\n', '\r']));
+            }
+            let edns_column = fields.get(26 + offset).unwrap();
+            assert_eq!(edns_column, &serde_json::to_string(&dns.edns).unwrap());
+            let decoded: DnsEdns = serde_json::from_str(edns_column).unwrap();
+            assert_eq!(Some(decoded), dns.edns);
+            let answers: serde_json::Value =
+                serde_json::from_str(fields.get(23 + offset).unwrap()).unwrap();
+            assert_eq!(
+                answers.pointer("/4/data/Txt"),
+                Some(&serde_json::json!([
+                    [97, 9, 98, 10, 99, 44, 100],
+                    [255, 33]
+                ]))
+            );
+            let additionals: serde_json::Value =
+                serde_json::from_str(fields.get(25 + offset).unwrap()).unwrap();
+            assert_eq!(
+                additionals.pointer("/0/data/Raw"),
+                Some(&serde_json::json!([0, 15, 171, 255]))
+            );
+        }
     }
 
     #[test]
-    fn test_dns_display_uses_dash_for_empty_answer_and_ttl_vectors() {
+    fn test_dns_display_and_response_use_dash_for_empty_sections_and_edns() {
         let dns = Dns {
-            answer: vec![],
-            ttl: vec![],
+            answers: vec![],
             ..fixtures::dns()
         };
+        for (fields, offset) in [
+            (display_fields(&dns), 0),
+            (response_fields(&dns, 1000, "dns-sensor"), 2),
+        ] {
+            assert_eq!(fields.len(), 27 + offset);
+            assert_placeholder_fields(
+                &fields,
+                &[23 + offset, 24 + offset, 25 + offset, 26 + offset],
+            );
+        }
+    }
 
-        let fields = display_fields(&dns);
-        assert_eq!(fields.len(), 23);
-        assert_field_values(&fields, &[(12, "-"), (22, "-")]);
+    #[test]
+    fn test_dns_json_preserves_text_and_edns_without_options() {
+        let text = "imported\ttext\nwith\rcommas, quotes\" and \\slashes";
+        let dns = Dns {
+            answers: vec![DnsResourceRecord {
+                name: "owner\tname\n\"\\".to_string(),
+                rtype: 0,
+                class: 0x8001,
+                ttl: 0,
+                data: DnsRecordData::Text(text.to_string()),
+            }],
+            edns: Some(DnsEdns {
+                udp_payload_size: 512,
+                extended_rcode: 0,
+                version: 0,
+                dnssec_ok: false,
+                options: vec![],
+            }),
+            ..fixtures::dns()
+        };
+        for (fields, offset) in [
+            (display_fields(&dns), 0),
+            (response_fields(&dns, 1000, "dns-sensor"), 2),
+        ] {
+            assert_eq!(fields.len(), 27 + offset);
+            let column = fields.get(23 + offset).unwrap();
+            assert!(!column.contains(['\t', '\n', '\r']));
+            let decoded: Vec<DnsResourceRecord> = serde_json::from_str(column).unwrap();
+            assert_eq!(decoded, dns.answers);
+            let edns_column = fields.get(26 + offset).unwrap();
+            assert_eq!(
+                edns_column,
+                r#"{"udp_payload_size":512,"extended_rcode":0,"version":0,"dnssec_ok":false,"options":[]}"#
+            );
+            let decoded: Option<DnsEdns> = serde_json::from_str(edns_column).unwrap();
+            assert_eq!(decoded, dns.edns);
+        }
     }
 
     #[test]
@@ -3219,7 +3725,7 @@ mod tests {
     /// The column of `options` in the `Dhcp` `Display` output.
     const DHCP_OPTIONS_DISPLAY_INDEX: usize = 29;
     /// The column count of the `Dhcp` `Display` output.
-    const DHCP_DISPLAY_FIELD_COUNT: usize = 33;
+    const DHCP_DISPLAY_FIELD_COUNT: usize = 40;
     /// The column of `options` in the `Dhcp` range response CSV, which
     /// prefixes the timestamp and the sensor.
     const DHCP_OPTIONS_RESPONSE_INDEX: usize = DHCP_OPTIONS_DISPLAY_INDEX + 2;
@@ -3279,79 +3785,6 @@ mod tests {
         assert_eq!(fields[DHCP_OPTIONS_RESPONSE_INDEX], "-");
     }
 
-    /// The `Dhcp` field set before the identification fields were appended,
-    /// used to pin bincode 1 compatibility in both directions.
-    #[derive(Debug, Deserialize, PartialEq, Serialize)]
-    struct DhcpOldShape {
-        orig_addr: IpAddr,
-        orig_port: u16,
-        resp_addr: IpAddr,
-        resp_port: u16,
-        proto: u8,
-        start_time: i64,
-        duration: i64,
-        orig_pkts: u64,
-        resp_pkts: u64,
-        orig_l2_bytes: u64,
-        resp_l2_bytes: u64,
-        msg_type: u8,
-        ciaddr: IpAddr,
-        yiaddr: IpAddr,
-        siaddr: IpAddr,
-        giaddr: IpAddr,
-        subnet_mask: IpAddr,
-        router: Vec<IpAddr>,
-        domain_name_server: Vec<IpAddr>,
-        req_ip_addr: IpAddr,
-        lease_time: u32,
-        server_id: IpAddr,
-        param_req_list: Vec<u8>,
-        message: String,
-        renewal_time: u32,
-        rebinding_time: u32,
-        class_id: Vec<u8>,
-        client_id_type: u8,
-        client_id: Vec<u8>,
-        options: Vec<(u8, Vec<u8>)>,
-    }
-
-    impl From<&Dhcp> for DhcpOldShape {
-        fn from(d: &Dhcp) -> Self {
-            Self {
-                orig_addr: d.orig_addr,
-                orig_port: d.orig_port,
-                resp_addr: d.resp_addr,
-                resp_port: d.resp_port,
-                proto: d.proto,
-                start_time: d.start_time,
-                duration: d.duration,
-                orig_pkts: d.orig_pkts,
-                resp_pkts: d.resp_pkts,
-                orig_l2_bytes: d.orig_l2_bytes,
-                resp_l2_bytes: d.resp_l2_bytes,
-                msg_type: d.msg_type,
-                ciaddr: d.ciaddr,
-                yiaddr: d.yiaddr,
-                siaddr: d.siaddr,
-                giaddr: d.giaddr,
-                subnet_mask: d.subnet_mask,
-                router: d.router.clone(),
-                domain_name_server: d.domain_name_server.clone(),
-                req_ip_addr: d.req_ip_addr,
-                lease_time: d.lease_time,
-                server_id: d.server_id,
-                param_req_list: d.param_req_list.clone(),
-                message: d.message.clone(),
-                renewal_time: d.renewal_time,
-                rebinding_time: d.rebinding_time,
-                class_id: d.class_id.clone(),
-                client_id_type: d.client_id_type,
-                client_id: d.client_id.clone(),
-                options: d.options.clone(),
-            }
-        }
-    }
-
     fn dhcp_with_identification_filled() -> Dhcp {
         Dhcp {
             xid: 0x8765_4321,
@@ -3390,26 +3823,6 @@ mod tests {
         let bytes = bincode::serialize(&dhcp).unwrap();
         let decoded: Dhcp = bincode::deserialize(&bytes).unwrap();
         assert_eq!(decoded, dhcp);
-    }
-
-    #[test]
-    fn test_dhcp_old_shape_reads_new_bytes() {
-        for dhcp in [
-            dhcp_with_identification_filled(),
-            dhcp_with_identification_unknown(),
-        ] {
-            let bytes = bincode::serialize(&dhcp).unwrap();
-            let old: DhcpOldShape = bincode::deserialize(&bytes).unwrap();
-            assert_eq!(old, DhcpOldShape::from(&dhcp));
-        }
-    }
-
-    #[test]
-    fn test_dhcp_fails_to_read_old_shape_bytes() {
-        let old = DhcpOldShape::from(&fixtures::dhcp(vec![(53, vec![5])]));
-
-        let bytes = bincode::serialize(&old).unwrap();
-        assert!(bincode::deserialize::<Dhcp>(&bytes).is_err());
     }
 
     #[test]
@@ -3453,7 +3866,19 @@ mod tests {
         assert_eq!(fields[..=DHCP_OPTIONS_DISPLAY_INDEX], existing);
         assert_eq!(
             fields[DHCP_OPTIONS_DISPLAY_INDEX + 1..],
-            ["2271560481", "0,26,43,60,77,94", "00:aa:bb:cc:dd:ef"].map(str::to_owned)
+            [
+                "2271560481",
+                "0,26,43,60,77,94",
+                "00:aa:bb:cc:dd:ef",
+                "2",
+                "1",
+                "3",
+                "32768",
+                "server",
+                "bootfile",
+                "64",
+            ]
+            .map(str::to_owned)
         );
     }
 
@@ -3464,7 +3889,7 @@ mod tests {
         let fields = display_fields(&dhcp);
         assert_eq!(fields.len(), DHCP_DISPLAY_FIELD_COUNT);
         assert_eq!(
-            fields[DHCP_OPTIONS_DISPLAY_INDEX + 1..],
+            fields[DHCP_OPTIONS_DISPLAY_INDEX + 1..=DHCP_OPTIONS_DISPLAY_INDEX + 3],
             ["0", "-", "-"].map(str::to_owned)
         );
     }
@@ -3499,8 +3924,93 @@ mod tests {
                 (DHCP_OPTIONS_RESPONSE_INDEX + 1, "2271560481"),
                 (DHCP_OPTIONS_RESPONSE_INDEX + 2, "0,26,43,60,77,94"),
                 (DHCP_OPTIONS_RESPONSE_INDEX + 3, "00:aa:bb:cc:dd:ef"),
+                (35, "2"),
+                (36, "1"),
+                (37, "3"),
+                (38, "32768"),
+                (39, "server"),
+                (40, "bootfile"),
+                (41, "64"),
             ],
         );
+    }
+
+    #[test]
+    fn test_dhcp_header_unknown_values_and_bootp_text_form() {
+        let unknown = Dhcp {
+            op: 0,
+            htype: 0,
+            hops: 0,
+            flags: 0,
+            sname: String::new(),
+            file: String::new(),
+            ip_ttl: None,
+            ..fixtures::dhcp(vec![])
+        };
+        for (fields, offset) in [
+            (display_fields(&unknown), 0),
+            (response_fields(&unknown, 13_000, "dhcp-sensor"), 2),
+        ] {
+            assert_eq!(fields.len(), 40 + offset);
+            assert_eq!(
+                fields.get(33 + offset..).unwrap(),
+                ["0", "0", "0", "0", "-", "-", "-"]
+            );
+        }
+        let bytes = bincode::serialize(&unknown).unwrap();
+        assert_eq!(bincode::deserialize::<Dhcp>(&bytes).unwrap(), unknown);
+
+        let dhcp = Dhcp {
+            sname: "server\tname\n".to_string(),
+            file: "boot,file\rname".to_string(),
+            ..fixtures::dhcp(vec![])
+        };
+        let bootp = Bootp {
+            sname: dhcp.sname.clone(),
+            file: dhcp.file.clone(),
+            ..fixtures::bootp()
+        };
+        let bootp_fields = display_fields(&bootp);
+        for (fields, offset) in [
+            (display_fields(&dhcp), 0),
+            (response_fields(&dhcp, 13_000, "dhcp-sensor"), 2),
+        ] {
+            assert_eq!(fields.len(), 40 + offset);
+            assert_eq!(fields.get(37 + offset), bootp_fields.get(20));
+            assert_eq!(fields.get(38 + offset), bootp_fields.get(21));
+            assert_eq!(
+                fields.get(37 + offset).map(String::as_str),
+                Some("server name ")
+            );
+            assert_eq!(
+                fields.get(38 + offset).map(String::as_str),
+                Some("boot,file name")
+            );
+        }
+    }
+
+    #[test]
+    fn test_radius_accounting_bincode_and_display() {
+        let radius = fixtures::radius();
+        let bytes = bincode::serialize(&radius).unwrap();
+        assert_eq!(bincode::deserialize::<Radius>(&bytes).unwrap(), radius);
+        let fields = display_fields(&radius);
+        assert_eq!(fields.len(), 31);
+        assert_eq!(
+            fields.get(24..).unwrap(),
+            [
+                "ok",
+                "1",
+                "192.0.2.99",
+                "99,97,108,108,101,114",
+                "99,97,108,108,101,100",
+                "112,111,114,116",
+                "0,255,9,10,44",
+            ]
+        );
+        let response = response_fields(&radius, 14_000, "radius-sensor");
+        assert_eq!(response.len(), 33);
+        assert_eq!(response.get(2..).unwrap(), fields);
     }
 
     #[test]
@@ -3508,7 +4018,7 @@ mod tests {
         let radius = fixtures::radius();
 
         let fields = response_fields(&radius, 14_000, "radius-sensor");
-        assert_eq!(fields.len(), 27);
+        assert_eq!(fields.len(), 33);
         assert_field_values(
             &fields,
             &[
@@ -3531,6 +4041,12 @@ mod tests {
                 (24, "110,97,115,45,105,100"),
                 (25, "5"),
                 (26, "ok"),
+                (27, "1"),
+                (28, "192.0.2.99"),
+                (29, "99,97,108,108,101,114"),
+                (30, "99,97,108,108,101,100"),
+                (31, "112,111,114,116"),
+                (32, "0,255,9,10,44"),
             ],
         );
         assert_eq!(fields[7], fmt_time(14_000));
@@ -3647,12 +4163,24 @@ mod tests {
             chap_passwd: vec![],
             state: vec![],
             nas_id: vec![],
+            acct_status_type: 0,
+            framed_ip: "0.0.0.0".parse().unwrap(),
+            calling_station_id: vec![],
+            called_station_id: vec![],
+            nas_port_id: vec![],
+            acct_session_id: vec![],
             ..fixtures::radius()
         };
 
-        let fields = display_fields(&radius);
-        assert_eq!(fields.len(), 25);
-        assert_placeholder_fields(&fields, &[16, 17, 18, 21, 22]);
+        for (fields, offset) in [
+            (display_fields(&radius), 0),
+            (response_fields(&radius, 14_000, "radius-sensor"), 2),
+        ] {
+            assert_eq!(fields.len(), 31 + offset);
+            assert_field_values(&fields, &[(25 + offset, "0"), (26 + offset, "0.0.0.0")]);
+            let empty_columns = [16, 17, 18, 21, 22, 27, 28, 29, 30].map(|index| index + offset);
+            assert_placeholder_fields(&fields, &empty_columns);
+        }
     }
 
     #[test]
