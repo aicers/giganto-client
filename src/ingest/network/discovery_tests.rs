@@ -130,9 +130,9 @@ fn dns_question() -> DnsQuestion {
     }
 }
 
-fn dns_answer() -> DnsResourceRecord {
+fn dns_answer(name: &str) -> DnsResourceRecord {
     DnsResourceRecord {
-        name: "Printer.local".into(),
+        name: name.into(),
         rtype: 16,
         class: 0x8001,
         ttl: 120,
@@ -173,17 +173,17 @@ macro_rules! dns_discovery_contract {
                         vec![]
                     },
                     answers: if populated {
-                        vec![dns_answer()]
+                        vec![dns_answer("answer.local")]
                     } else {
                         vec![]
                     },
                     authorities: if populated {
-                        vec![dns_answer()]
+                        vec![dns_answer("authority.local")]
                     } else {
                         vec![]
                     },
                     additionals: if populated {
-                        vec![dns_answer()]
+                        vec![dns_answer("additional.local")]
                     } else {
                         vec![]
                     },
@@ -309,8 +309,18 @@ fn nbns_contract() {
         };
         let record = if populated {
             Nbns {
-                authorities: record.answers.clone(),
-                additionals: record.answers.clone(),
+                authorities: record
+                    .answers
+                    .iter()
+                    .cloned()
+                    .map(|answer| NbnsResourceRecord { ttl: 120, ..answer })
+                    .collect(),
+                additionals: record
+                    .answers
+                    .iter()
+                    .cloned()
+                    .map(|answer| NbnsResourceRecord { ttl: 180, ..answer })
+                    .collect(),
                 ..record
             }
         } else {
@@ -367,6 +377,56 @@ fn nbns_contract() {
             authorities,
             additionals
         );
+    }
+}
+
+#[test]
+fn nbns_record_data_payload_wire_contract() {
+    for populated in [true, false] {
+        let addresses = if populated {
+            vec![NbAddress {
+                flags: 0x8000,
+                addr: "192.0.2.1".parse().unwrap(),
+            }]
+        } else {
+            vec![]
+        };
+        let names = if populated {
+            vec![NbstatName {
+                name: "HOST".into(),
+                suffix: 32,
+                flags: 0x8400,
+            }]
+        } else {
+            vec![]
+        };
+        let statistics = if populated { vec![0, 255] } else { vec![] };
+        // Pin enum payload order independently of the derived deserializer.
+        let cases = [
+            (
+                NbnsRecordData::Nb(addresses.clone()),
+                bincode::serialize(&(0_u32, addresses)).unwrap(),
+            ),
+            (
+                NbnsRecordData::Nbstat {
+                    names: names.clone(),
+                    unit_id: MAC,
+                    statistics: statistics.clone(),
+                },
+                bincode::serialize(&(1_u32, names, MAC, &statistics)).unwrap(),
+            ),
+            (
+                NbnsRecordData::Raw(statistics.clone()),
+                bincode::serialize(&(2_u32, statistics)).unwrap(),
+            ),
+        ];
+        for (data, expected) in cases {
+            assert_eq!(bincode::serialize(&data).unwrap(), expected);
+            assert_eq!(
+                bincode::deserialize::<NbnsRecordData>(&expected).unwrap(),
+                data
+            );
+        }
     }
 }
 
@@ -435,17 +495,17 @@ fn ssdp_contract() {
     }
 }
 
-fn status() -> Dhcpv6Status {
+fn status(code: u16) -> Dhcpv6Status {
     Dhcpv6Status {
-        code: 2,
+        code,
         message: "unavailable\t\n,\u{fffd}".into(),
     }
 }
 
-fn options() -> Vec<Dhcpv6Option> {
+fn options(code: u16) -> Vec<Dhcpv6Option> {
     vec![
         Dhcpv6Option {
-            code: 65000,
+            code,
             data: vec![0, 255],
         },
         // A second Status Code stays raw at the same scope.
@@ -471,7 +531,7 @@ fn dhcpv6_fixture() -> Dhcpv6 {
                 hop_count: msg_type - 11,
                 link_addr: "2001:db8::1".parse().unwrap(),
                 peer_addr: "fe80::1".parse().unwrap(),
-                options: options(),
+                options: options(65000 + u16::from(msg_type)),
             })
             .collect(),
         msg_type: 7,
@@ -486,11 +546,11 @@ fn dhcpv6_fixture() -> Dhcpv6 {
                 addr: "2001:db8::2".parse().unwrap(),
                 preferred_lifetime: 300,
                 valid_lifetime: 400,
-                status: Some(status()),
-                options: options(),
+                status: Some(status(3)),
+                options: options(65003),
             }],
-            status: Some(status()),
-            options: options(),
+            status: Some(status(2)),
+            options: options(65002),
         }],
         ia_pd: vec![Dhcpv6IaPd {
             iaid: 2,
@@ -501,14 +561,14 @@ fn dhcpv6_fixture() -> Dhcpv6 {
                 prefix_len: 64,
                 preferred_lifetime: 330,
                 valid_lifetime: 440,
-                status: Some(status()),
-                options: options(),
+                status: Some(status(5)),
+                options: options(65005),
             }],
-            status: Some(status()),
-            options: options(),
+            status: Some(status(4)),
+            options: options(65004),
         }],
-        status: Some(status()),
-        options: options(),
+        status: Some(status(1)),
+        options: options(65001),
     }
 }
 
