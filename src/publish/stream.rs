@@ -69,6 +69,63 @@ pub enum RequestStreamRecord {
     Dhcpv6 = 38,
     /// A `Llmnr` stream record.
     Llmnr = 39,
+
+    // sysmon (host record kinds forwarded in real time)
+    /// A `ProcessCreate` stream record.
+    ProcessCreate = 40,
+    /// A `FileCreateTime` stream record.
+    FileCreateTime = 41,
+    /// A `NetworkConnect` stream record.
+    NetworkConnect = 42,
+    /// A `ProcessTerminate` stream record.
+    ProcessTerminate = 43,
+    /// An `ImageLoad` stream record.
+    ImageLoad = 44,
+    /// A `RegistryValueSet` stream record.
+    RegistryValueSet = 45,
+    /// A `RegistryKeyRename` stream record.
+    RegistryKeyRename = 46,
+    /// A `FileCreateStreamHash` stream record.
+    FileCreateStreamHash = 47,
+    /// A `PipeEvent` stream record.
+    PipeEvent = 48,
+    /// A `DnsQuery` stream record.
+    DnsQuery = 49,
+    /// A `ProcessTamper` stream record.
+    ProcessTamper = 50,
+    /// A `FileDeleteDetected` stream record.
+    FileDeleteDetected = 51,
+    /// A `DriverLoad` stream record.
+    DriverLoad = 52,
+    /// A `CreateRemoteThread` stream record.
+    CreateRemoteThread = 53,
+    /// A `RawAccessRead` stream record.
+    RawAccessRead = 54,
+    /// A `ProcessAccess` stream record.
+    ProcessAccess = 55,
+    /// A `RegistryObjectAddDel` stream record.
+    RegistryObjectAddDel = 56,
+    /// A `SysmonServiceStateChange` stream record.
+    SysmonServiceStateChange = 57,
+    /// A `SysmonConfigChange` stream record.
+    SysmonConfigChange = 58,
+    /// A `SysmonError` stream record.
+    SysmonError = 59,
+
+    // endpoint logs and AMSI. The names carry the `endpoint_` prefix of the
+    // matching `RawEventKind` names.
+    /// A `WindowsEventLog` stream record.
+    #[strum(serialize = "endpoint_windows_event_log")]
+    WindowsEventLog = 60,
+    /// A `Journald` stream record.
+    #[strum(serialize = "endpoint_journald")]
+    Journald = 61,
+    /// An `Auditd` stream record.
+    #[strum(serialize = "endpoint_auditd")]
+    Auditd = 62,
+    /// An `Amsi` stream record.
+    #[strum(serialize = "endpoint_amsi")]
+    Amsi = 63,
 }
 
 impl RequestStreamRecord {
@@ -83,7 +140,8 @@ impl RequestStreamRecord {
     /// The two enums use different discriminants for the same events, so
     /// this maps by meaning rather than by number: `FileCreate` (31) maps to
     /// [`RawEventKind::FileCreate`] (41), and `FileDelete` (32) to
-    /// [`RawEventKind::FileDelete`] (53).
+    /// [`RawEventKind::FileDelete`] (53). The other host record kinds map
+    /// the same way to the [`RawEventKind`] of the same name.
     ///
     /// Returns `None` for [`RequestStreamRecord::Pcap`], which has no raw
     /// event counterpart.
@@ -124,6 +182,32 @@ impl RequestStreamRecord {
             RequestStreamRecord::Ssdp => Some(RawEventKind::Ssdp),
             RequestStreamRecord::Dhcpv6 => Some(RawEventKind::Dhcpv6),
             RequestStreamRecord::Llmnr => Some(RawEventKind::Llmnr),
+            RequestStreamRecord::ProcessCreate => Some(RawEventKind::ProcessCreate),
+            RequestStreamRecord::FileCreateTime => Some(RawEventKind::FileCreateTime),
+            RequestStreamRecord::NetworkConnect => Some(RawEventKind::NetworkConnect),
+            RequestStreamRecord::ProcessTerminate => Some(RawEventKind::ProcessTerminate),
+            RequestStreamRecord::ImageLoad => Some(RawEventKind::ImageLoad),
+            RequestStreamRecord::RegistryValueSet => Some(RawEventKind::RegistryValueSet),
+            RequestStreamRecord::RegistryKeyRename => Some(RawEventKind::RegistryKeyRename),
+            RequestStreamRecord::FileCreateStreamHash => Some(RawEventKind::FileCreateStreamHash),
+            RequestStreamRecord::PipeEvent => Some(RawEventKind::PipeEvent),
+            RequestStreamRecord::DnsQuery => Some(RawEventKind::DnsQuery),
+            RequestStreamRecord::ProcessTamper => Some(RawEventKind::ProcessTamper),
+            RequestStreamRecord::FileDeleteDetected => Some(RawEventKind::FileDeleteDetected),
+            RequestStreamRecord::DriverLoad => Some(RawEventKind::DriverLoad),
+            RequestStreamRecord::CreateRemoteThread => Some(RawEventKind::CreateRemoteThread),
+            RequestStreamRecord::RawAccessRead => Some(RawEventKind::RawAccessRead),
+            RequestStreamRecord::ProcessAccess => Some(RawEventKind::ProcessAccess),
+            RequestStreamRecord::RegistryObjectAddDel => Some(RawEventKind::RegistryObjectAddDel),
+            RequestStreamRecord::SysmonServiceStateChange => {
+                Some(RawEventKind::SysmonServiceStateChange)
+            }
+            RequestStreamRecord::SysmonConfigChange => Some(RawEventKind::SysmonConfigChange),
+            RequestStreamRecord::SysmonError => Some(RawEventKind::SysmonError),
+            RequestStreamRecord::WindowsEventLog => Some(RawEventKind::WindowsEventLog),
+            RequestStreamRecord::Journald => Some(RawEventKind::Journald),
+            RequestStreamRecord::Auditd => Some(RawEventKind::Auditd),
+            RequestStreamRecord::Amsi => Some(RawEventKind::Amsi),
         }
     }
 }
@@ -380,6 +464,54 @@ fn test_node_stream_record_type() {
         (RequestStreamRecord::Ssdp, "ssdp"),
         (RequestStreamRecord::Dhcpv6, "dhcpv6"),
         (RequestStreamRecord::Llmnr, "llmnr"),
+        (RequestStreamRecord::ProcessCreate, "process_create"),
+        (RequestStreamRecord::FileCreateTime, "file_create_time"),
+        (RequestStreamRecord::NetworkConnect, "network_connect"),
+        (RequestStreamRecord::ProcessTerminate, "process_terminate"),
+        (RequestStreamRecord::ImageLoad, "image_load"),
+        (RequestStreamRecord::RegistryValueSet, "registry_value_set"),
+        (
+            RequestStreamRecord::RegistryKeyRename,
+            "registry_key_rename",
+        ),
+        (
+            RequestStreamRecord::FileCreateStreamHash,
+            "file_create_stream_hash",
+        ),
+        (RequestStreamRecord::PipeEvent, "pipe_event"),
+        (RequestStreamRecord::DnsQuery, "dns_query"),
+        (RequestStreamRecord::ProcessTamper, "process_tamper"),
+        (
+            RequestStreamRecord::FileDeleteDetected,
+            "file_delete_detected",
+        ),
+        (RequestStreamRecord::DriverLoad, "driver_load"),
+        (
+            RequestStreamRecord::CreateRemoteThread,
+            "create_remote_thread",
+        ),
+        (RequestStreamRecord::RawAccessRead, "raw_access_read"),
+        (RequestStreamRecord::ProcessAccess, "process_access"),
+        (
+            RequestStreamRecord::RegistryObjectAddDel,
+            "registry_object_add_del",
+        ),
+        (
+            RequestStreamRecord::SysmonServiceStateChange,
+            "sysmon_service_state_change",
+        ),
+        (
+            RequestStreamRecord::SysmonConfigChange,
+            "sysmon_config_change",
+        ),
+        (RequestStreamRecord::SysmonError, "sysmon_error"),
+        (
+            RequestStreamRecord::WindowsEventLog,
+            "endpoint_windows_event_log",
+        ),
+        (RequestStreamRecord::Journald, "endpoint_journald"),
+        (RequestStreamRecord::Auditd, "endpoint_auditd"),
+        (RequestStreamRecord::Amsi, "endpoint_amsi"),
     ] {
         assert_eq!(RequestStreamRecord::from_str(name).unwrap(), record);
         assert_eq!(record.to_string(), name);
@@ -387,10 +519,10 @@ fn test_node_stream_record_type() {
     }
 
     let all_request_stream_records = RequestStreamRecord::all();
-    assert_eq!(all_request_stream_records.len(), 32);
+    assert_eq!(all_request_stream_records.len(), 56);
     assert_eq!(
         all_request_stream_records.last(),
-        Some(&RequestStreamRecord::Llmnr)
+        Some(&RequestStreamRecord::Amsi)
     );
     assert_eq!(
         all_request_stream_records.first(),
@@ -453,6 +585,39 @@ mod tests {
         assert!(all.contains(&RequestStreamRecord::FileCreate));
         assert!(all.contains(&RequestStreamRecord::Arp));
         assert!(all.contains(&RequestStreamRecord::EndpointHostState));
+
+        // The host record kinds are appended after every earlier variant,
+        // in this order.
+        let host_kinds = [
+            RequestStreamRecord::ProcessCreate,
+            RequestStreamRecord::FileCreateTime,
+            RequestStreamRecord::NetworkConnect,
+            RequestStreamRecord::ProcessTerminate,
+            RequestStreamRecord::ImageLoad,
+            RequestStreamRecord::RegistryValueSet,
+            RequestStreamRecord::RegistryKeyRename,
+            RequestStreamRecord::FileCreateStreamHash,
+            RequestStreamRecord::PipeEvent,
+            RequestStreamRecord::DnsQuery,
+            RequestStreamRecord::ProcessTamper,
+            RequestStreamRecord::FileDeleteDetected,
+            RequestStreamRecord::DriverLoad,
+            RequestStreamRecord::CreateRemoteThread,
+            RequestStreamRecord::RawAccessRead,
+            RequestStreamRecord::ProcessAccess,
+            RequestStreamRecord::RegistryObjectAddDel,
+            RequestStreamRecord::SysmonServiceStateChange,
+            RequestStreamRecord::SysmonConfigChange,
+            RequestStreamRecord::SysmonError,
+            RequestStreamRecord::WindowsEventLog,
+            RequestStreamRecord::Journald,
+            RequestStreamRecord::Auditd,
+            RequestStreamRecord::Amsi,
+        ];
+        let tail = all
+            .get(all.len() - host_kinds.len()..)
+            .expect("all() holds at least the host record kinds");
+        assert_eq!(tail, host_kinds);
     }
 
     #[test]
@@ -469,6 +634,8 @@ mod tests {
     }
 
     #[test]
+    // The expected table lists every variant, so its length tracks the enum.
+    #[allow(clippy::too_many_lines)]
     fn test_raw_event_kind() {
         let expected = [
             (RequestStreamRecord::Conn, Some(RawEventKind::Conn)),
@@ -515,6 +682,90 @@ mod tests {
             (RequestStreamRecord::Ssdp, Some(RawEventKind::Ssdp)),
             (RequestStreamRecord::Dhcpv6, Some(RawEventKind::Dhcpv6)),
             (RequestStreamRecord::Llmnr, Some(RawEventKind::Llmnr)),
+            (
+                RequestStreamRecord::ProcessCreate,
+                Some(RawEventKind::ProcessCreate),
+            ),
+            (
+                RequestStreamRecord::FileCreateTime,
+                Some(RawEventKind::FileCreateTime),
+            ),
+            (
+                RequestStreamRecord::NetworkConnect,
+                Some(RawEventKind::NetworkConnect),
+            ),
+            (
+                RequestStreamRecord::ProcessTerminate,
+                Some(RawEventKind::ProcessTerminate),
+            ),
+            (
+                RequestStreamRecord::ImageLoad,
+                Some(RawEventKind::ImageLoad),
+            ),
+            (
+                RequestStreamRecord::RegistryValueSet,
+                Some(RawEventKind::RegistryValueSet),
+            ),
+            (
+                RequestStreamRecord::RegistryKeyRename,
+                Some(RawEventKind::RegistryKeyRename),
+            ),
+            (
+                RequestStreamRecord::FileCreateStreamHash,
+                Some(RawEventKind::FileCreateStreamHash),
+            ),
+            (
+                RequestStreamRecord::PipeEvent,
+                Some(RawEventKind::PipeEvent),
+            ),
+            (RequestStreamRecord::DnsQuery, Some(RawEventKind::DnsQuery)),
+            (
+                RequestStreamRecord::ProcessTamper,
+                Some(RawEventKind::ProcessTamper),
+            ),
+            (
+                RequestStreamRecord::FileDeleteDetected,
+                Some(RawEventKind::FileDeleteDetected),
+            ),
+            (
+                RequestStreamRecord::DriverLoad,
+                Some(RawEventKind::DriverLoad),
+            ),
+            (
+                RequestStreamRecord::CreateRemoteThread,
+                Some(RawEventKind::CreateRemoteThread),
+            ),
+            (
+                RequestStreamRecord::RawAccessRead,
+                Some(RawEventKind::RawAccessRead),
+            ),
+            (
+                RequestStreamRecord::ProcessAccess,
+                Some(RawEventKind::ProcessAccess),
+            ),
+            (
+                RequestStreamRecord::RegistryObjectAddDel,
+                Some(RawEventKind::RegistryObjectAddDel),
+            ),
+            (
+                RequestStreamRecord::SysmonServiceStateChange,
+                Some(RawEventKind::SysmonServiceStateChange),
+            ),
+            (
+                RequestStreamRecord::SysmonConfigChange,
+                Some(RawEventKind::SysmonConfigChange),
+            ),
+            (
+                RequestStreamRecord::SysmonError,
+                Some(RawEventKind::SysmonError),
+            ),
+            (
+                RequestStreamRecord::WindowsEventLog,
+                Some(RawEventKind::WindowsEventLog),
+            ),
+            (RequestStreamRecord::Journald, Some(RawEventKind::Journald)),
+            (RequestStreamRecord::Auditd, Some(RawEventKind::Auditd)),
+            (RequestStreamRecord::Amsi, Some(RawEventKind::Amsi)),
         ];
 
         // Every variant must have exactly one expected entry, so a variant
@@ -531,6 +782,13 @@ mod tests {
             let (_, kind) = entries[0];
             assert_eq!(record.raw_event_kind(), *kind, "mapping for {record:?}");
         }
+
+        // ETW has no stream variant.
+        assert!(
+            RequestStreamRecord::all()
+                .into_iter()
+                .all(|record| record.raw_event_kind() != Some(RawEventKind::Etw))
+        );
 
         // The sysmon kinds map by meaning, not by discriminant.
         assert_eq!(u32::from(RequestStreamRecord::FileCreate), 31);
@@ -576,6 +834,34 @@ mod tests {
             (RequestStreamRecord::Ssdp, 37, [29, 0, 0, 0]),
             (RequestStreamRecord::Dhcpv6, 38, [30, 0, 0, 0]),
             (RequestStreamRecord::Llmnr, 39, [31, 0, 0, 0]),
+            (RequestStreamRecord::ProcessCreate, 40, [32, 0, 0, 0]),
+            (RequestStreamRecord::FileCreateTime, 41, [33, 0, 0, 0]),
+            (RequestStreamRecord::NetworkConnect, 42, [34, 0, 0, 0]),
+            (RequestStreamRecord::ProcessTerminate, 43, [35, 0, 0, 0]),
+            (RequestStreamRecord::ImageLoad, 44, [36, 0, 0, 0]),
+            (RequestStreamRecord::RegistryValueSet, 45, [37, 0, 0, 0]),
+            (RequestStreamRecord::RegistryKeyRename, 46, [38, 0, 0, 0]),
+            (RequestStreamRecord::FileCreateStreamHash, 47, [39, 0, 0, 0]),
+            (RequestStreamRecord::PipeEvent, 48, [40, 0, 0, 0]),
+            (RequestStreamRecord::DnsQuery, 49, [41, 0, 0, 0]),
+            (RequestStreamRecord::ProcessTamper, 50, [42, 0, 0, 0]),
+            (RequestStreamRecord::FileDeleteDetected, 51, [43, 0, 0, 0]),
+            (RequestStreamRecord::DriverLoad, 52, [44, 0, 0, 0]),
+            (RequestStreamRecord::CreateRemoteThread, 53, [45, 0, 0, 0]),
+            (RequestStreamRecord::RawAccessRead, 54, [46, 0, 0, 0]),
+            (RequestStreamRecord::ProcessAccess, 55, [47, 0, 0, 0]),
+            (RequestStreamRecord::RegistryObjectAddDel, 56, [48, 0, 0, 0]),
+            (
+                RequestStreamRecord::SysmonServiceStateChange,
+                57,
+                [49, 0, 0, 0],
+            ),
+            (RequestStreamRecord::SysmonConfigChange, 58, [50, 0, 0, 0]),
+            (RequestStreamRecord::SysmonError, 59, [51, 0, 0, 0]),
+            (RequestStreamRecord::WindowsEventLog, 60, [52, 0, 0, 0]),
+            (RequestStreamRecord::Journald, 61, [53, 0, 0, 0]),
+            (RequestStreamRecord::Auditd, 62, [54, 0, 0, 0]),
+            (RequestStreamRecord::Amsi, 63, [55, 0, 0, 0]),
         ];
         assert_eq!(RequestStreamRecord::all().len(), expected.len());
         for (record, number, bytes) in expected {
