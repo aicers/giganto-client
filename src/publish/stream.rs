@@ -126,6 +126,8 @@ pub enum RequestStreamRecord {
     /// An `Amsi` stream record.
     #[strum(serialize = "endpoint_amsi")]
     Amsi = 63,
+    /// An endpoint verdict stream record.
+    EndpointVerdict = 64,
 }
 
 impl RequestStreamRecord {
@@ -208,6 +210,7 @@ impl RequestStreamRecord {
             RequestStreamRecord::Journald => Some(RawEventKind::Journald),
             RequestStreamRecord::Auditd => Some(RawEventKind::Auditd),
             RequestStreamRecord::Amsi => Some(RawEventKind::Amsi),
+            RequestStreamRecord::EndpointVerdict => Some(RawEventKind::EndpointVerdict),
         }
     }
 }
@@ -512,6 +515,7 @@ fn test_node_stream_record_type() {
         (RequestStreamRecord::Journald, "endpoint_journald"),
         (RequestStreamRecord::Auditd, "endpoint_auditd"),
         (RequestStreamRecord::Amsi, "endpoint_amsi"),
+        (RequestStreamRecord::EndpointVerdict, "endpoint_verdict"),
     ] {
         assert_eq!(RequestStreamRecord::from_str(name).unwrap(), record);
         assert_eq!(record.to_string(), name);
@@ -519,10 +523,10 @@ fn test_node_stream_record_type() {
     }
 
     let all_request_stream_records = RequestStreamRecord::all();
-    assert_eq!(all_request_stream_records.len(), 56);
+    assert_eq!(all_request_stream_records.len(), 57);
     assert_eq!(
         all_request_stream_records.last(),
-        Some(&RequestStreamRecord::Amsi)
+        Some(&RequestStreamRecord::EndpointVerdict)
     );
     assert_eq!(
         all_request_stream_records.first(),
@@ -613,6 +617,7 @@ mod tests {
             RequestStreamRecord::Journald,
             RequestStreamRecord::Auditd,
             RequestStreamRecord::Amsi,
+            RequestStreamRecord::EndpointVerdict,
         ];
         let tail = all
             .get(all.len() - host_kinds.len()..)
@@ -766,6 +771,10 @@ mod tests {
             (RequestStreamRecord::Journald, Some(RawEventKind::Journald)),
             (RequestStreamRecord::Auditd, Some(RawEventKind::Auditd)),
             (RequestStreamRecord::Amsi, Some(RawEventKind::Amsi)),
+            (
+                RequestStreamRecord::EndpointVerdict,
+                Some(RawEventKind::EndpointVerdict),
+            ),
         ];
 
         // Every variant must have exactly one expected entry, so a variant
@@ -862,6 +871,7 @@ mod tests {
             (RequestStreamRecord::Journald, 61, [53, 0, 0, 0]),
             (RequestStreamRecord::Auditd, 62, [54, 0, 0, 0]),
             (RequestStreamRecord::Amsi, 63, [55, 0, 0, 0]),
+            (RequestStreamRecord::EndpointVerdict, 64, [56, 0, 0, 0]),
         ];
         assert_eq!(RequestStreamRecord::all().len(), expected.len());
         for (record, number, bytes) in expected {
