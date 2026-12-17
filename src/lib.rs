@@ -11,7 +11,7 @@ use std::default::Default;
 
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use serde::{Deserialize, Serialize};
-use strum_macros::EnumString;
+use strum_macros::{EnumString, IntoStaticStr};
 
 /// A raw data type for sending/receiving raw events with Giganto server.
 /// `RawEventKind` can be used in any communication modes (i.e. ingest, publish)
@@ -28,6 +28,7 @@ use strum_macros::EnumString;
     Serialize,
     TryFromPrimitive,
     EnumString,
+    IntoStaticStr,
 )]
 #[repr(u32)]
 #[non_exhaustive]
@@ -121,6 +122,8 @@ pub enum RawEventKind {
     Dhcpv6 = 75,
     /// A `Llmnr` raw record.
     Llmnr = 76,
+    /// An endpoint rule verdict or per-minute summary.
+    EndpointVerdict = 86,
 }
 
 #[test]
@@ -375,6 +378,12 @@ fn test_fixed_record_kinds_wire_contract() {
         (RawEventKind::Ssdp, 74, &["ssdp"], [60, 0, 0, 0]),
         (RawEventKind::Dhcpv6, 75, &["dhcpv6"], [61, 0, 0, 0]),
         (RawEventKind::Llmnr, 76, &["llmnr"], [62, 0, 0, 0]),
+        (
+            RawEventKind::EndpointVerdict,
+            86,
+            &["endpoint_verdict"],
+            [63, 0, 0, 0],
+        ),
     ];
     let mut numbers = HashSet::new();
     let mut names_seen = HashSet::new();
