@@ -4,6 +4,12 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.38.0](https://github.com/aicers/giganto-client/compare/0.37.0...0.38.0) - 2026-12-17
+
+### Added
+
+- [**breaking**] add endpoint verdicts with nested evidence records ([#375](https://github.com/aicers/giganto-client/pull/375))
+
 ## [0.37.0](https://github.com/aicers/giganto-client/compare/0.36.0...0.37.0) - 2026-12-09
 
 ### Added
