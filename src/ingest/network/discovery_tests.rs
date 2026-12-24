@@ -758,3 +758,225 @@ fn dhcpv6_empty_nested_scopes() {
     let bytes = bincode::serialize(&record).unwrap();
     assert_eq!(bincode::deserialize::<Dhcpv6>(&bytes).unwrap(), record);
 }
+
+#[test]
+#[allow(clippy::too_many_lines)] // Three packets with all of their columns.
+fn ndp_contract() {
+    let router_advertisement = Ndp {
+        orig_addr: "fe80::1".parse().unwrap(),
+        resp_addr: "ff02::1".parse().unwrap(),
+        start_time: TIME,
+        eth_src_mac: Some(MAC),
+        eth_dst_mac: Some([51, 51, 0, 0, 0, 1]),
+        icmp_type: 134,
+        icmp_code: 0,
+        hop_limit: 255,
+        target_addr: None,
+        link_addr: Some(MAC),
+        flags: 0xc0,
+        router_lifetime: Some(1800),
+        prefixes: vec![
+            NdpPrefix {
+                prefix: "2001:db8:1::".parse().unwrap(),
+                length: 64,
+                flags: 0xc0,
+                valid_lifetime: 2_592_000,
+                preferred_lifetime: 604_800,
+            },
+            NdpPrefix {
+                prefix: "fd00::".parse().unwrap(),
+                length: 48,
+                flags: 0,
+                valid_lifetime: u32::MAX,
+                preferred_lifetime: 0,
+            },
+        ],
+        dns_servers: vec![
+            "2001:db8::53".parse().unwrap(),
+            "2001:db8::54".parse().unwrap(),
+        ],
+        mtu: Some(1500),
+        origin: origin(true),
+    };
+    let neighbor_advertisement = Ndp {
+        orig_addr: "fe80::2".parse().unwrap(),
+        resp_addr: "fe80::1".parse().unwrap(),
+        eth_dst_mac: Some([255; 6]),
+        icmp_type: 136,
+        target_addr: Some("2001:db8::2".parse().unwrap()),
+        link_addr: Some([2, 0, 0, 0, 0, 2]),
+        flags: 0x60,
+        router_lifetime: None,
+        prefixes: vec![],
+        dns_servers: vec![],
+        mtu: None,
+        ..router_advertisement.clone()
+    };
+    let empty = Ndp {
+        eth_src_mac: None,
+        eth_dst_mac: None,
+        icmp_type: 133,
+        icmp_code: 1,
+        hop_limit: 64,
+        target_addr: None,
+        link_addr: None,
+        flags: 0,
+        origin: origin(false),
+        ..neighbor_advertisement.clone()
+    };
+    let cases = [
+        (
+            router_advertisement,
+            [
+                "fe80::1",
+                "ff02::1",
+                "1970-01-01T00:00:01.000000001+00:00",
+                "00:0a:bc:de:f0:12",
+                "33:33:00:00:00:01",
+                "134",
+                "0",
+                "255",
+                "-",
+                "00:0a:bc:de:f0:12",
+                "192",
+                "1800",
+                concat!(
+                    r#"[{"prefix":"2001:db8:1::","length":64,"flags":192,"#,
+                    r#""valid_lifetime":2592000,"preferred_lifetime":604800},"#,
+                    r#"{"prefix":"fd00::","length":48,"flags":0,"#,
+                    r#""valid_lifetime":4294967295,"preferred_lifetime":0}]"#,
+                ),
+                "2001:db8::53,2001:db8::54",
+                "1500",
+                "0000:3b:00.0",
+                "100",
+                "20",
+            ],
+        ),
+        (
+            neighbor_advertisement,
+            [
+                "fe80::2",
+                "fe80::1",
+                "1970-01-01T00:00:01.000000001+00:00",
+                "00:0a:bc:de:f0:12",
+                "ff:ff:ff:ff:ff:ff",
+                "136",
+                "0",
+                "255",
+                "2001:db8::2",
+                "02:00:00:00:00:02",
+                "96",
+                "-",
+                "-",
+                "-",
+                "-",
+                "0000:3b:00.0",
+                "100",
+                "20",
+            ],
+        ),
+        (
+            empty,
+            [
+                "fe80::2",
+                "fe80::1",
+                "1970-01-01T00:00:01.000000001+00:00",
+                "-",
+                "-",
+                "133",
+                "1",
+                "64",
+                "-",
+                "-",
+                "0",
+                "-",
+                "-",
+                "-",
+                "-",
+                "-",
+                "-",
+                "-",
+            ],
+        ),
+    ];
+    for (record, expected) in cases {
+        // Also checks the bincode round trip and the range response.
+        assert_record(&record, &expected.map(str::to_owned));
+        assert_wire_fields!(
+            record,
+            orig_addr,
+            resp_addr,
+            start_time,
+            eth_src_mac,
+            eth_dst_mac,
+            icmp_type,
+            icmp_code,
+            hop_limit,
+            target_addr,
+            link_addr,
+            flags,
+            router_lifetime,
+            prefixes,
+            dns_servers,
+            mtu,
+            origin
+        );
+        for prefix in &record.prefixes {
+            let bytes = bincode::serialize(prefix).unwrap();
+            assert_eq!(&bincode::deserialize::<NdpPrefix>(&bytes).unwrap(), prefix);
+            assert_wire_fields!(
+                prefix,
+                prefix,
+                length,
+                flags,
+                valid_lifetime,
+                preferred_lifetime
+            );
+        }
+    }
+}
+
+#[test]
+fn ndp_zero_is_not_absent() {
+    let record = Ndp {
+        orig_addr: "::".parse().unwrap(),
+        resp_addr: "ff02::1".parse().unwrap(),
+        start_time: 0,
+        eth_src_mac: Some([0; 6]),
+        eth_dst_mac: Some([0; 6]),
+        icmp_type: 134,
+        icmp_code: 0,
+        hop_limit: 0,
+        target_addr: Some("::".parse().unwrap()),
+        link_addr: Some([0; 6]),
+        flags: 0,
+        router_lifetime: Some(0),
+        prefixes: vec![],
+        dns_servers: vec!["::".parse().unwrap()],
+        mtu: Some(0),
+        origin: origin(false),
+    };
+    let mac = "00:00:00:00:00:00";
+    let expected = [
+        "::",
+        "ff02::1",
+        "1970-01-01T00:00:00+00:00",
+        mac,
+        mac,
+        "134",
+        "0",
+        "0",
+        "::",
+        mac,
+        "0",
+        "0",
+        "-",
+        "::",
+        "0",
+        "-",
+        "-",
+        "-",
+    ];
+    assert_record(&record, &expected.map(str::to_owned));
+}

@@ -124,6 +124,8 @@ pub enum RawEventKind {
     Llmnr = 76,
     /// An endpoint rule verdict or per-minute summary.
     EndpointVerdict = 86,
+    /// An `Ndp` raw record.
+    Ndp = 77,
 }
 
 #[test]
@@ -384,6 +386,7 @@ fn test_fixed_record_kinds_wire_contract() {
             &["endpoint_verdict"],
             [63, 0, 0, 0],
         ),
+        (RawEventKind::Ndp, 77, &["ndp"], [64, 0, 0, 0]),
     ];
     let mut numbers = HashSet::new();
     let mut names_seen = HashSet::new();
