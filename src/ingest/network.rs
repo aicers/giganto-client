@@ -3533,6 +3533,7 @@ mod tests {
         // Reference values of the specification, for seeds 0 and 1.
         let cases = [
             (
+                1,
                 ["192.168.0.89", "192.168.0.1"],
                 (8, 0),
                 [
@@ -3541,6 +3542,7 @@ mod tests {
                 ],
             ),
             (
+                1,
                 ["10.0.0.1", "10.0.0.2"],
                 (11, 0),
                 [
@@ -3548,11 +3550,33 @@ mod tests {
                     "1:XjUibYHaafLQ3pxQeiMI8g25q20=",
                 ],
             ),
+            (
+                58,
+                ["3ffe:507:0:1:200:86ff:fe05:80da", "3ffe:501:0:1001::2"],
+                (128, 0),
+                [
+                    "1:+TW+HtLHvV1xnGhV1lv7XoJrqQg=",
+                    "1:GfZxjAkDk2MkegpBYHV6tadtFXQ=",
+                ],
+            ),
+            (
+                58,
+                [
+                    "3ffe:501:410:0:2c0:dfff:fe47:33e",
+                    "3ffe:507:0:1:200:86ff:fe05:80da",
+                ],
+                (1, 4),
+                [
+                    "1:hLZd0XGWojozrvxqE0dWB1iM6R0=",
+                    "1:W8MHwXpWzpoSTD+cGcaJr4u0ys8=",
+                ],
+            ),
         ];
-        for ([orig_addr, resp_addr], (icmp_type, icmp_code), ids) in cases {
+        for (proto, [orig_addr, resp_addr], (icmp_type, icmp_code), ids) in cases {
             let icmp = Icmp {
                 orig_addr: orig_addr.parse().unwrap(),
                 resp_addr: resp_addr.parse().unwrap(),
+                proto,
                 icmp_type,
                 icmp_code,
                 ..fixtures::icmp()
@@ -3562,7 +3586,7 @@ mod tests {
                 orig_port: icmp_type.into(),
                 resp_addr: icmp.resp_addr,
                 resp_port: icmp_code.into(),
-                proto: 1,
+                proto,
                 ..fixtures::conn()
             };
             for (seed, id) in (0..).zip(ids) {
