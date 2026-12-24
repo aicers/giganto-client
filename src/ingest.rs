@@ -282,6 +282,9 @@ mod tests {
             resp_pkts: 511,
             orig_l2_bytes: 21515,
             resp_l2_bytes: 27889,
+            continued: false,
+            orig_missed_bytes: 0,
+            resp_missed_bytes: 0,
             origin: super::network::CaptureOrigin::default(),
         };
         wait(
@@ -658,6 +661,9 @@ mod tests {
             file: "file\nname".to_string(),
             file_size: 42,
             file_id: String::new(),
+            time: 1,
+            file_sha256: String::new(),
+            user: "user\tname".to_string(),
         };
         let second_command = FtpCommand {
             command: "STOR".to_string(),
@@ -666,8 +672,10 @@ mod tests {
 
         assert_eq!(
             super::vec_to_string_or_default(&[command, second_command]),
-            "(RETR file,150,opening  data,true,192.0.2.1,192.0.2.2,20,file name,42,-),\
-             (STOR,150,opening  data,true,192.0.2.1,192.0.2.2,20,file name,42,-)"
+            "(RETR file,150,opening  data,true,192.0.2.1,192.0.2.2,20,file name,42,-,\
+             1970-01-01T00:00:00.000000001+00:00,-,user name),\
+             (STOR,150,opening  data,true,192.0.2.1,192.0.2.2,20,file name,42,-,\
+             1970-01-01T00:00:00.000000001+00:00,-,user name)"
         );
     }
 
