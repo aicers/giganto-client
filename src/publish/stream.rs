@@ -586,7 +586,13 @@ fn test_pcap_extract_request_payload() {
         },
     ];
 
-    let payload = StreamRequestPayload::new_pcap_extraction(pcap_filters);
+    let payload = StreamRequestPayload::new_pcap_extraction(pcap_filters.clone());
+
+    // The variant index and the bare filters pin the encoding.
+    assert_eq!(
+        bincode::serialize(&payload).unwrap(),
+        bincode::serialize(&(2_u32, pcap_filters)).unwrap()
+    );
 
     // Test that record_type returns None for PcapExtractRequest
     assert_eq!(payload.record_type(), None);

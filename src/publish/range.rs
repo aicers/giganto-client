@@ -2,6 +2,8 @@ use anyhow::Result;
 use num_enum::{IntoPrimitive, TryFromPrimitive};
 use serde::{Deserialize, Serialize};
 
+use super::SensorPcapRequest;
+
 pub trait ResponseRangeData {
     /// # Errors
     ///
@@ -37,6 +39,44 @@ pub enum MessageCode {
     /// or more event frames, the terminator frame and exactly one
     /// [`RangeStatus`] frame.
     RawDataWithStatus = 5,
+    /// A PCAP request from one Giganto node to the node of the recording
+    /// sensor; the body is one [`PcapFilter`](super::PcapFilter).
+    ///
+    /// The recording sensor is the one whose record describes the session, that
+    /// is [`PcapFilter::sensor`](super::PcapFilter::sensor). The receiving node
+    /// handles the request if that sensor is connected to it or it has stored
+    /// that sensor's
+    /// [announcement](crate::ingest::packet_source::PacketSourceAnnouncement).
+    /// Otherwise it drops the request.
+    ///
+    /// A node never sends this message in reply to one of the same code. While
+    /// it handles one, it may send [`MessageCode::PcapToStoringNode`] messages
+    /// to the nodes of the storing sensors. A node may send this message to
+    /// several nodes, because a sensor that has moved can be listed on more
+    /// than one.
+    ///
+    /// The receiver answers as for [`MessageCode::Pcap`]: `Ok` when it takes
+    /// the request, before the packets are delivered, and an error with its
+    /// text when it does not. A node that drops the request answers with an
+    /// error.
+    PcapToRecordingNode = 6,
+    /// A PCAP request from one Giganto node to the node of a storing sensor;
+    /// the body is one [`StoringNodePcapRequest`].
+    ///
+    /// A storing sensor is one that stores packets. The receiving node passes
+    /// [`StoringNodePcapRequest::request`] on unchanged if
+    /// [`StoringNodePcapRequest::storing_sensor`] is connected to it. Otherwise
+    /// it drops the request.
+    ///
+    /// A node never relays this message to another node. A node may send it to
+    /// several nodes, because a sensor that has moved can be listed on more
+    /// than one.
+    ///
+    /// The receiver answers as for [`MessageCode::Pcap`]: `Ok` when it takes
+    /// the request, before the packets are delivered, and an error with its
+    /// text when it does not. A node that drops the request answers with an
+    /// error.
+    PcapToStoringNode = 7,
 }
 
 /// A range read over one source of one event kind, sent with
@@ -120,6 +160,23 @@ pub struct RequestMultiSourceRange {
     pub count: usize,
 }
 
+/// A PCAP request for a storing sensor that is connected to another Giganto
+/// node, sent with [`MessageCode::PcapToStoringNode`].
+///
+/// It carries exactly one request. The receiving node passes it on if the
+/// storing sensor is connected to it, and otherwise drops it and answers with an
+/// error. It never relays the message to another node.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub struct StoringNodePcapRequest {
+    /// The name of the sensor that stores the packets and is to receive
+    /// `request`. It is the name under which Giganto knows the sensor, as in
+    /// [`PcapFilter::sensor`](super::PcapFilter::sensor), and may differ from
+    /// the sensor named in the filter of `request`.
+    pub storing_sensor: String,
+    /// The request to pass on to the storing sensor, unchanged.
+    pub request: SensorPcapRequest,
+}
+
 /// The status of one source in a [`RangeStatus`].
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum SourceStatus {
@@ -176,8 +233,19 @@ mod tests {
             MessageCode::RawDataWithStatus
         );
 
+        assert_eq!(u32::from(MessageCode::PcapToRecordingNode), 6);
+        assert_eq!(u32::from(MessageCode::PcapToStoringNode), 7);
+        assert_eq!(
+            MessageCode::try_from(6).unwrap(),
+            MessageCode::PcapToRecordingNode
+        );
+        assert_eq!(
+            MessageCode::try_from(7).unwrap(),
+            MessageCode::PcapToStoringNode
+        );
+
         assert!(MessageCode::try_from(0).is_err());
-        assert!(MessageCode::try_from(6).is_err());
+        assert!(MessageCode::try_from(8).is_err());
     }
 
     #[test]

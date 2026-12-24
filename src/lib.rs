@@ -15,6 +15,10 @@ use strum_macros::{EnumString, IntoStaticStr};
 
 /// A raw data type for sending/receiving raw events with Giganto server.
 /// `RawEventKind` can be used in any communication modes (i.e. ingest, publish)
+///
+/// No kind may take the value of
+/// [`PACKET_SOURCE_ANNOUNCEMENT_CODE`](ingest::packet_source::PACKET_SOURCE_ANNOUNCEMENT_CODE),
+/// which opens a stream that carries no records.
 #[derive(
     Default,
     Clone,
