@@ -21,6 +21,8 @@ use crate::frame::{self, RecvError, SendError};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Packet {
+    /// The time the packet was captured, in nanoseconds since the Unix epoch
+    /// (UTC).
     pub packet_timestamp: i64,
     pub packet: Vec<u8>,
     /// The recording sensor of the request that this packet answers, copied

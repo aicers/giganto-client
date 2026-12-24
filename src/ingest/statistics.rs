@@ -8,6 +8,10 @@ use super::{RawEventKind, display_json_list};
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Statistics {
     pub core: u32,
+    /// The length of the collection period in seconds: the time since the
+    /// sensor's previous record for the core, or since its start.
+    ///
+    /// `0` when the length does not fit in 16 bits.
     pub period: u16,
     /// Protocol, packet count and packet size of each kind.
     ///

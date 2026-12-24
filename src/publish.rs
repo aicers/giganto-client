@@ -69,6 +69,8 @@ impl From<frame::SendError> for PublishError {
 
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 pub struct PcapFilter {
+    /// The start of the requested time range, in nanoseconds since the Unix
+    /// epoch (UTC). A packet captured at exactly this time is included.
     pub start_time: i64,
     pub sensor: String,
     pub src_addr: IpAddr,
@@ -76,6 +78,8 @@ pub struct PcapFilter {
     pub dst_addr: IpAddr,
     pub dst_port: u16,
     pub proto: u8,
+    /// The end of the requested time range, in nanoseconds since the Unix epoch
+    /// (UTC). A packet captured at exactly this time is included.
     pub end_time: i64,
     /// The capture point of the requested traffic. `None` leaves it
     /// unspecified, so packets from several channels may be mixed. A receiver
