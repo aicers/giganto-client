@@ -229,6 +229,19 @@ pub struct RequestSemiSupervisedStream {
 #[allow(clippy::module_name_repetitions)]
 pub struct RequestTimeSeriesGeneratorStream {
     pub start: i64,
+    /// The policy id and the order of the request, in the form
+    /// `<policy id>/<order>`, for example `7/0`: two `u32` numbers, each
+    /// written in decimal digits only, separated by one `/`.
+    ///
+    /// The order tells apart the requests of one policy. The requester chooses
+    /// it, and this crate gives it no further meaning.
+    ///
+    /// Giganto returns this text verbatim as the stream start message. The
+    /// form is not checked when a request is built or received, but a
+    /// requester must send it to be able to read the start message with
+    /// [`receive_time_series_generator_stream_start_message`].
+    ///
+    /// [`receive_time_series_generator_stream_start_message`]: super::receive_time_series_generator_stream_start_message
     pub id: String,
     pub src_ip: Option<IpAddr>,
     pub dst_ip: Option<IpAddr>,
