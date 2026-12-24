@@ -658,6 +658,9 @@ mod tests {
             resp_pkts: 511,
             orig_l2_bytes: 21515,
             resp_l2_bytes: 27889,
+            continued: false,
+            orig_missed_bytes: 0,
+            resp_missed_bytes: 0,
             origin: CaptureOrigin::default(),
         }
     }

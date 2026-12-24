@@ -65,12 +65,43 @@ pub struct Conn {
     pub start_time: i64,
     pub duration: i64,
     pub service: String,
+    /// The bytes sent by the originator.
+    ///
+    /// For TCP, this is the span of sequence numbers, including the parts the
+    /// sensor missed. The bytes actually seen are this value minus
+    /// `orig_missed_bytes`. In a continued record, a gap between the previous
+    /// record and this one counts in both this value and `orig_missed_bytes`.
     pub orig_bytes: u64,
+    /// The bytes sent by the responder.
+    ///
+    /// For TCP, this is the span of sequence numbers, including the parts the
+    /// sensor missed. The bytes actually seen are this value minus
+    /// `resp_missed_bytes`. In a continued record, a gap between the previous
+    /// record and this one counts in both this value and `resp_missed_bytes`.
     pub resp_bytes: u64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
     pub orig_l2_bytes: u64,
     pub resp_l2_bytes: u64,
+    /// Whether this TCP record continues an earlier record of the same
+    /// connection that was closed by the idle timer.
+    ///
+    /// `false` when more than 300 seconds passed since the earlier record was
+    /// closed, and always `false` for UDP and for TCP seen in one direction
+    /// only.
+    ///
+    /// Unknown value: `false`.
+    pub continued: bool,
+    /// The bytes from the originator that the sensor did not see, judged by TCP
+    /// sequence numbers. `0` for UDP.
+    ///
+    /// Unknown value: `0`.
+    pub orig_missed_bytes: u64,
+    /// The bytes from the responder that the sensor did not see, judged by TCP
+    /// sequence numbers. `0` for UDP.
+    ///
+    /// Unknown value: `0`.
+    pub resp_missed_bytes: u64,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -79,7 +110,7 @@ impl Display for Conn {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -95,6 +126,9 @@ impl Display for Conn {
             self.resp_pkts,
             self.orig_l2_bytes,
             self.resp_l2_bytes,
+            self.continued,
+            self.orig_missed_bytes,
+            self.resp_missed_bytes,
             self.origin,
         )
     }
@@ -620,6 +654,20 @@ pub struct Http {
     ///
     /// Unknown value: empty.
     pub pragma: String,
+    /// The SHA-256 of each file, at the same position as in `filenames`.
+    ///
+    /// Each hash is 64 lowercase hexadecimal characters. A hash that could be
+    /// wrong, for example because part of the file was missed, is left empty.
+    /// For a body with a content encoding, the hash is that of the decoded
+    /// file, so it can differ from the hash of a file the sensor stored still
+    /// encoded.
+    ///
+    /// In the text form, a missing hash leaves its position empty: one file
+    /// without a hash gives an empty column, two give `,`, and no files give
+    /// `-`.
+    ///
+    /// Unknown value: an empty string at the position of the file.
+    pub file_sha256: Vec<String>,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -628,7 +676,7 @@ impl Display for Http {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -666,6 +714,7 @@ impl Display for Http {
             sanitize_csv_field(&self.accept_encoding),
             sanitize_csv_field(&self.accept_language),
             sanitize_csv_field(&self.pragma),
+            vec_to_string_or_default(&self.file_sha256),
             self.origin,
         )
     }
@@ -747,6 +796,14 @@ pub struct Smtp {
     pub subject: String,
     pub agent: String,
     pub state: String,
+    /// The SHA-256 of the whole mail message (`.eml`), not of an attachment.
+    ///
+    /// The hash is 64 lowercase hexadecimal characters. A hash that could be
+    /// wrong, for example because part of the message was missed, is left
+    /// empty.
+    ///
+    /// Unknown value: empty.
+    pub message_sha256: String,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -755,7 +812,7 @@ impl Display for Smtp {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -774,6 +831,7 @@ impl Display for Smtp {
             sanitize_csv_field(&self.subject),
             sanitize_csv_field(&self.agent),
             sanitize_csv_field(&self.state),
+            sanitize_csv_field(&self.message_sha256),
             self.origin,
         )
     }
@@ -1126,6 +1184,27 @@ pub struct Ftp {
     pub origin: CaptureOrigin,
 }
 
+/// An FTP command with its reply and the file it transferred.
+///
+/// # Text form
+///
+/// The `commands` column of [`Ftp`] joins its commands with `,`. Each command
+/// has 13 elements:
+///
+/// ```text
+/// (command,reply_code,reply_msg,data_passive,data_orig_addr,data_resp_addr,data_resp_port,file,file_size,file_id,time,file_sha256,user)
+/// ```
+///
+/// An empty string is written as `-`, and tabs and line breaks become spaces.
+///
+/// `reply_msg`, `file` and `user` can contain the characters that delimit the
+/// list. In these three elements, `%` is written as `%25`, `,` as `%2C`, `(` as
+/// `%28` and `)` as `%29`. To read the column, remove the outer parentheses,
+/// split it on `),(` and each command on `,`, and then reverse the escaping in
+/// one pass, or replace `%25` last. No other element is escaped.
+///
+/// The escaping applies to the text form only. The fields and their bincode
+/// form carry the original values.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FtpCommand {
     pub command: String,
@@ -1138,6 +1217,21 @@ pub struct FtpCommand {
     pub file: String,
     pub file_size: u64,
     pub file_id: String,
+    /// The time of the command in nanoseconds, like `Ftp::start_time`.
+    ///
+    /// Unknown value: `0`.
+    pub time: i64,
+    /// The SHA-256 of the file the command transferred.
+    ///
+    /// The hash is 64 lowercase hexadecimal characters. A hash that could be
+    /// wrong, for example because part of the file was missed, is left empty.
+    ///
+    /// Unknown value: empty.
+    pub file_sha256: String,
+    /// The user logged in when the command was issued.
+    ///
+    /// Unknown value: empty.
+    pub user: String,
 }
 
 impl Display for Ftp {
@@ -1164,21 +1258,42 @@ impl Display for Ftp {
     }
 }
 
+/// Formats a string element of the FTP command list, percent-encoding the
+/// characters that delimit the list and `%` itself.
+fn escape_ftp_element(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for c in sanitize_csv_field(value).chars() {
+        match c {
+            '%' => escaped.push_str("%25"),
+            ',' => escaped.push_str("%2C"),
+            '(' => escaped.push_str("%28"),
+            ')' => escaped.push_str("%29"),
+            _ => escaped.push(c),
+        }
+    }
+    escaped
+}
+
+/// Writes the command as one parenthesized item of the `commands` column, in
+/// the form described on [`FtpCommand`].
 impl Display for FtpCommand {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "({},{},{},{},{},{},{},{},{},{})",
+            "({},{},{},{},{},{},{},{},{},{},{},{},{})",
             sanitize_csv_field(&self.command),
             sanitize_csv_field(&self.reply_code),
-            sanitize_csv_field(&self.reply_msg),
+            escape_ftp_element(&self.reply_msg),
             self.data_passive,
             self.data_orig_addr,
             self.data_resp_addr,
             self.data_resp_port,
-            sanitize_csv_field(&self.file),
+            escape_ftp_element(&self.file),
             self.file_size,
             sanitize_csv_field(&self.file_id),
+            convert_time_format(self.time),
+            sanitize_csv_field(&self.file_sha256),
+            escape_ftp_element(&self.user),
         )
     }
 }
@@ -1269,15 +1384,25 @@ pub struct Ldap {
     pub diagnostic_message: Vec<String>,
     pub object: Vec<String>,
     pub argument: Vec<String>,
+    /// The time of each operation in nanoseconds, at the same position as in
+    /// `opcode`.
+    ///
+    /// Unknown value: empty.
+    pub times: Vec<i64>,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
 
 impl Display for Ldap {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
+        let times: Vec<_> = self
+            .times
+            .iter()
+            .map(|&time| convert_time_format(time))
+            .collect();
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1296,6 +1421,7 @@ impl Display for Ldap {
             vec_to_string_or_default(&self.diagnostic_message),
             vec_to_string_or_default(&self.object),
             vec_to_string_or_default(&self.argument),
+            vec_to_string_or_default(&times),
             self.origin,
         )
     }
@@ -1343,6 +1469,10 @@ pub struct Tls {
     pub issuer_org_unit_name: String,
     pub issuer_common_name: String,
     pub last_alert: u8,
+    /// The JA4 TLS client fingerprint, 36 characters.
+    ///
+    /// Unknown value: empty, also when no `ClientHello` was seen.
+    pub ja4: String,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -1351,7 +1481,7 @@ impl Display for Tls {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1384,6 +1514,7 @@ impl Display for Tls {
             sanitize_csv_field(&self.issuer_org_unit_name),
             sanitize_csv_field(&self.issuer_common_name),
             self.last_alert,
+            sanitize_csv_field(&self.ja4),
             self.origin,
         )
     }
@@ -1693,6 +1824,15 @@ pub struct Dhcp {
     ///
     /// Unknown value: `None`.
     pub ip_ttl: Option<u8>,
+    /// The codes of the options in the order received, without 0 (pad) and 255
+    /// (end).
+    ///
+    /// Unknown value: empty.
+    pub option_codes: Vec<u8>,
+    /// The Maximum DHCP Message Size option (57).
+    ///
+    /// Unknown value: `None`.
+    pub max_msg_size: Option<u16>,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -1701,7 +1841,7 @@ impl Display for Dhcp {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1742,6 +1882,8 @@ impl Display for Dhcp {
             sanitize_csv_field(&self.sname),
             sanitize_csv_field(&self.file),
             to_string_or_empty(self.ip_ttl),
+            vec_to_string_or_default(&self.option_codes),
+            to_string_or_empty(self.max_msg_size),
             self.origin,
         )
     }
@@ -1806,6 +1948,26 @@ pub struct Radius {
     ///
     /// Unknown value: empty bytes.
     pub acct_session_id: Vec<u8>,
+    /// The Acct-Session-Time attribute (46).
+    ///
+    /// Unknown value: `None`.
+    pub acct_session_time: Option<u32>,
+    /// The Acct-Terminate-Cause attribute (49).
+    ///
+    /// Unknown value: `None`.
+    pub acct_terminate_cause: Option<u32>,
+    /// The Framed-IPv6-Address attributes (168).
+    ///
+    /// Unknown value: empty.
+    pub framed_ipv6_addrs: Vec<Ipv6Addr>,
+    /// The Framed-IPv6-Prefix attributes (97), as prefix and length.
+    ///
+    /// Unknown value: empty.
+    pub framed_ipv6_prefixes: Vec<(Ipv6Addr, u8)>,
+    /// The Framed-Interface-Id attribute (96).
+    ///
+    /// Unknown value: `None`.
+    pub framed_interface_id: Option<[u8; 8]>,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -1833,9 +1995,14 @@ pub struct Icmp {
 
 impl Display for Radius {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
+        let framed_ipv6_prefixes: Vec<_> = self
+            .framed_ipv6_prefixes
+            .iter()
+            .map(|(prefix, length)| format!("{prefix}/{length}"))
+            .collect();
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1867,6 +2034,11 @@ impl Display for Radius {
             vec_to_string_or_default(&self.called_station_id),
             vec_to_string_or_default(&self.nas_port_id),
             vec_to_string_or_default(&self.acct_session_id),
+            to_string_or_empty(self.acct_session_time),
+            to_string_or_empty(self.acct_terminate_cause),
+            vec_to_string_or_default(&self.framed_ipv6_addrs),
+            vec_to_string_or_default(&framed_ipv6_prefixes),
+            to_string_or_empty(self.framed_interface_id.map(|id| bytes_to_hex(&id))),
             self.origin,
         )
     }
@@ -2581,6 +2753,10 @@ mod tests {
 
     use super::*;
 
+    const JA4: &str = "t13d1516h2_8daaf6152771_02713d6af862";
+    const SHA256_A: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    const SHA256_B: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
     fn decode_response_data<T>(value: &T, timestamp: i64, sensor: &str) -> (i64, String, String)
     where
         T: ResponseRangeData,
@@ -2685,6 +2861,9 @@ mod tests {
                 resp_pkts: 511,
                 orig_l2_bytes: 21_515,
                 resp_l2_bytes: 27_889,
+                continued: true,
+                orig_missed_bytes: 7,
+                resp_missed_bytes: 95,
                 origin: origin(),
             }
         }
@@ -2770,6 +2949,8 @@ mod tests {
                 sname: "server".to_string(),
                 file: "bootfile".to_string(),
                 ip_ttl: Some(64),
+                option_codes: vec![53, 61, 57],
+                max_msg_size: Some(1_500),
                 origin: origin(),
             }
         }
@@ -2813,6 +2994,7 @@ mod tests {
                 accept_encoding: String::new(),
                 accept_language: String::new(),
                 pragma: String::new(),
+                file_sha256: vec![],
                 origin: origin(),
             }
         }
@@ -2876,6 +3058,7 @@ mod tests {
                 subject: "Hello".to_string(),
                 agent: "Postfix".to_string(),
                 state: "delivered".to_string(),
+                message_sha256: SHA256_A.to_string(),
                 origin: origin(),
             }
         }
@@ -3026,6 +3209,7 @@ mod tests {
                 issuer_org_unit_name: "Unit".to_string(),
                 issuer_common_name: "CA".to_string(),
                 last_alert: 0,
+                ja4: JA4.to_string(),
                 origin: origin(),
             }
         }
@@ -3063,6 +3247,11 @@ mod tests {
                 called_station_id: b"called".to_vec(),
                 nas_port_id: b"port".to_vec(),
                 acct_session_id: vec![0, 255, 9, 10, 44],
+                acct_session_time: Some(3_600),
+                acct_terminate_cause: Some(1),
+                framed_ipv6_addrs: vec!["2001:db8::1".parse().unwrap()],
+                framed_ipv6_prefixes: vec![("2001:db8:1::".parse().unwrap(), 48)],
+                framed_interface_id: Some([0x02, 0x1a, 0x2b, 0xff, 0xfe, 0x3c, 0x4d, 0x5e]),
                 origin: origin(),
             }
         }
@@ -3093,6 +3282,9 @@ mod tests {
                     file: "file.txt".to_string(),
                     file_size: 1024,
                     file_id: "id123".to_string(),
+                    time: 6_010,
+                    file_sha256: SHA256_A.to_string(),
+                    user: "ftp_user".to_string(),
                 }],
                 origin: origin(),
             }
@@ -3141,6 +3333,7 @@ mod tests {
                 diagnostic_message: vec!["diagnostic".to_string()],
                 object: vec!["cn=users,dc=example,dc=com".to_string()],
                 argument: vec!["arg".to_string()],
+                times: vec![8_000],
                 origin: origin(),
             }
         }
@@ -3423,25 +3616,25 @@ mod tests {
             };
         }
         check!(
-            fixtures::conn() => 15,
+            fixtures::conn() => 18,
             fixtures::dns() => 27,
             fixtures::malformed_dns() => 23,
-            fixtures::http() => 37,
+            fixtures::http() => 38,
             fixtures::rdp() => 12,
-            fixtures::smtp() => 18,
+            fixtures::smtp() => 19,
             fixtures::ntlm() => 16,
             fixtures::kerberos() => 25,
             fixtures::ssh() => 24,
             fixtures::dcerpc() => 13,
             fixtures::ftp() => 14,
             fixtures::mqtt() => 17,
-            fixtures::ldap() => 18,
-            fixtures::tls() => 32,
+            fixtures::ldap() => 19,
+            fixtures::tls() => 33,
             fixtures::smb() => 22,
             fixtures::nfs() => 13,
             fixtures::bootp() => 22,
-            fixtures::dhcp(vec![]) => 40,
-            fixtures::radius() => 31,
+            fixtures::dhcp(vec![]) => 42,
+            fixtures::radius() => 36,
             fixtures::icmp() => 15,
             arp_fixture() => 9,
             fixtures::tcp_syn() => 14,
@@ -3640,7 +3833,7 @@ mod tests {
         let conn = fixtures::conn();
 
         let fields = display_fields(&conn);
-        assert_eq!(fields.len(), 18);
+        assert_eq!(fields.len(), 21);
         assert_field_values(
             &fields,
             &[
@@ -3665,9 +3858,9 @@ mod tests {
             output,
             "192.168.4.76\t46378\t192.168.4.76\t80\t6\tS F  \t\
              1970-01-01T00:00:00.000001+00:00\t500\t-\t77\t295\t397\t511\t21515\t27889\
-             \t0000:3b:00.0\t100\t20"
+             \ttrue\t7\t95\t0000:3b:00.0\t100\t20"
         );
-        assert_eq!(output.split('\t').count(), 18);
+        assert_eq!(output.split('\t').count(), 21);
         assert_eq!(output.lines().count(), 1);
         assert!(!output.contains('\r'));
     }
@@ -3677,7 +3870,7 @@ mod tests {
         let conn = fixtures::conn();
 
         let fields = response_fields(&conn, 1_234_567_890, "conn-sensor");
-        assert_eq!(fields.len(), 20);
+        assert_eq!(fields.len(), 23);
         assert_field_values(
             &fields,
             &[
@@ -4002,7 +4195,7 @@ mod tests {
         let csv_output = format!("{http}");
         let fields: Vec<&str> = csv_output.split('\t').collect();
 
-        assert_eq!(fields.len(), 40);
+        assert_eq!(fields.len(), 41);
         assert_eq!(fields[16], "Mozilla/5.0 (Windows NT 10.0; Win64)");
         assert!(!fields[16].contains('\n'));
         assert!(!fields[16].contains('\r'));
@@ -4025,7 +4218,7 @@ mod tests {
         let csv_output = format!("{http}");
         let fields: Vec<&str> = csv_output.split('\t').collect();
 
-        assert_eq!(fields.len(), 40);
+        assert_eq!(fields.len(), 41);
         assert_eq!(fields[16], "-");
         assert_eq!(fields[29], "-");
     }
@@ -4046,7 +4239,7 @@ mod tests {
         };
 
         let fields = response_fields(&http, 1000, "http-sensor");
-        assert_eq!(fields.len(), 42);
+        assert_eq!(fields.len(), 43);
         assert_eq!(fields[0], fmt_time(1_000));
         assert_eq!(fields[1], "http-sensor");
         assert_eq!(fields[2], "127.0.0.1");
@@ -4082,7 +4275,7 @@ mod tests {
         let http = http_with_request_headers();
 
         let fields = display_fields(&http);
-        assert_eq!(fields.len(), 40);
+        assert_eq!(fields.len(), 41);
         assert_field_values(
             &fields,
             &[
@@ -4113,7 +4306,7 @@ mod tests {
         };
 
         let fields = display_fields(&http);
-        assert_eq!(fields.len(), 40);
+        assert_eq!(fields.len(), 41);
         assert_placeholder_fields(&fields, &[31, 32, 33, 34, 35, 36]);
     }
 
@@ -4130,7 +4323,7 @@ mod tests {
         };
 
         let fields = display_fields(&http);
-        assert_eq!(fields.len(), 40);
+        assert_eq!(fields.len(), 41);
         assert_field_values(
             &fields,
             &[
@@ -4152,7 +4345,7 @@ mod tests {
         let http = http_with_request_headers();
 
         let fields = response_fields(&http, 1_000, "http-sensor");
-        assert_eq!(fields.len(), 42);
+        assert_eq!(fields.len(), 43);
         assert_eq!(fields[0], fmt_time(1_000));
         assert_eq!(fields[1], "http-sensor");
         assert_field_values(
@@ -4296,7 +4489,7 @@ mod tests {
         let smtp = fixtures::smtp();
 
         let fields = response_fields(&smtp, 3_000, "smtp-sensor");
-        assert_eq!(fields.len(), 23);
+        assert_eq!(fields.len(), 24);
         assert_field_values(
             &fields,
             &[
@@ -4675,7 +4868,11 @@ mod tests {
         assert_eq!(fields[14], "ftp_pass");
         assert_eq!(
             fields[15],
-            "(LIST,150,Here comes the directory listing,true,203.0.113.10,203.0.113.11,2121,file.txt,1024,id123)"
+            format!(
+                "(LIST,150,Here comes the directory listing,true,203.0.113.10,203.0.113.11,2121,\
+                 file.txt,1024,id123,{},{SHA256_A},ftp_user)",
+                fmt_time(6_010)
+            )
         );
     }
 
@@ -4709,7 +4906,7 @@ mod tests {
         let ldap = fixtures::ldap();
 
         let fields = response_fields(&ldap, 8_000, "ldap-sensor");
-        assert_eq!(fields.len(), 23);
+        assert_eq!(fields.len(), 24);
         assert_eq!(fields[1], "ldap-sensor");
         assert_eq!(fields[13], "1");
         assert_eq!(fields[14], "3");
@@ -4755,11 +4952,12 @@ mod tests {
             issuer_org_unit_name: "Unit".to_string(),
             issuer_common_name: "CA".to_string(),
             last_alert: 0,
+            ja4: JA4.to_string(),
             origin: fixtures::origin(),
         };
 
         let fields = response_fields(&tls, 9_000, "tls-sensor");
-        assert_eq!(fields.len(), 37);
+        assert_eq!(fields.len(), 38);
         assert_eq!(fields[1], "tls-sensor");
         assert_eq!(fields[13], "example.com");
         assert_eq!(fields[14], "h2");
@@ -4850,7 +5048,7 @@ mod tests {
     /// The column of `options` in the `Dhcp` `Display` output.
     const DHCP_OPTIONS_DISPLAY_INDEX: usize = 29;
     /// The column count of the `Dhcp` `Display` output.
-    const DHCP_DISPLAY_FIELD_COUNT: usize = 43;
+    const DHCP_DISPLAY_FIELD_COUNT: usize = 45;
     /// The column of `options` in the `Dhcp` range response CSV, which
     /// prefixes the timestamp and the sensor.
     const DHCP_OPTIONS_RESPONSE_INDEX: usize = DHCP_OPTIONS_DISPLAY_INDEX + 2;
@@ -4990,7 +5188,7 @@ mod tests {
         ];
         assert_eq!(fields[..=DHCP_OPTIONS_DISPLAY_INDEX], existing);
         assert_eq!(
-            fields[DHCP_OPTIONS_DISPLAY_INDEX + 1..DHCP_DISPLAY_FIELD_COUNT - 3],
+            fields[DHCP_OPTIONS_DISPLAY_INDEX + 1..DHCP_DISPLAY_FIELD_COUNT - 5],
             [
                 "2271560481",
                 "0,26,43,60,77,94",
@@ -5076,7 +5274,7 @@ mod tests {
             (display_fields(&unknown), 0),
             (response_fields(&unknown, 13_000, "dhcp-sensor"), 2),
         ] {
-            assert_eq!(fields.len(), 43 + offset);
+            assert_eq!(fields.len(), 45 + offset);
             assert_eq!(
                 fields.get(33 + offset..40 + offset).unwrap(),
                 ["0", "0", "0", "0", "-", "-", "-"]
@@ -5100,7 +5298,7 @@ mod tests {
             (display_fields(&dhcp), 0),
             (response_fields(&dhcp, 13_000, "dhcp-sensor"), 2),
         ] {
-            assert_eq!(fields.len(), 43 + offset);
+            assert_eq!(fields.len(), 45 + offset);
             assert_eq!(fields.get(37 + offset), bootp_fields.get(20));
             assert_eq!(fields.get(38 + offset), bootp_fields.get(21));
             assert_eq!(
@@ -5120,7 +5318,7 @@ mod tests {
         let bytes = bincode::serialize(&radius).unwrap();
         assert_eq!(bincode::deserialize::<Radius>(&bytes).unwrap(), radius);
         let fields = display_fields(&radius);
-        assert_eq!(fields.len(), 34);
+        assert_eq!(fields.len(), 39);
         assert_eq!(
             fields.get(24..31).unwrap(),
             [
@@ -5134,7 +5332,7 @@ mod tests {
             ]
         );
         let response = response_fields(&radius, 14_000, "radius-sensor");
-        assert_eq!(response.len(), 36);
+        assert_eq!(response.len(), 41);
         assert_eq!(response.get(2..).unwrap(), fields);
     }
 
@@ -5143,7 +5341,7 @@ mod tests {
         let radius = fixtures::radius();
 
         let fields = response_fields(&radius, 14_000, "radius-sensor");
-        assert_eq!(fields.len(), 36);
+        assert_eq!(fields.len(), 41);
         assert_field_values(
             &fields,
             &[
@@ -5227,7 +5425,7 @@ mod tests {
         };
 
         let fields = display_fields(&smtp);
-        assert_eq!(fields.len(), 21);
+        assert_eq!(fields.len(), 22);
         assert_placeholder_fields(&fields, &[11, 12, 13, 14, 15, 16, 17]);
     }
 
@@ -5271,7 +5469,7 @@ mod tests {
         };
 
         let fields = display_fields(&tls);
-        assert_eq!(fields.len(), 35);
+        assert_eq!(fields.len(), 36);
         assert_placeholder_fields(
             &fields,
             &[
@@ -5301,7 +5499,7 @@ mod tests {
             (display_fields(&radius), 0),
             (response_fields(&radius, 14_000, "radius-sensor"), 2),
         ] {
-            assert_eq!(fields.len(), 34 + offset);
+            assert_eq!(fields.len(), 39 + offset);
             assert_field_values(&fields, &[(25 + offset, "0"), (26 + offset, "0.0.0.0")]);
             let empty_columns = [16, 17, 18, 21, 22, 27, 28, 29, 30].map(|index| index + offset);
             assert_placeholder_fields(&fields, &empty_columns);
@@ -5349,7 +5547,7 @@ mod tests {
         };
 
         let fields = display_fields(&ldap);
-        assert_eq!(fields.len(), 21);
+        assert_eq!(fields.len(), 22);
         assert_placeholder_fields(&fields, &[13, 14, 15, 16, 17]);
     }
 
@@ -5510,5 +5708,398 @@ mod tests {
             let bytes = bincode::serialize(&arp).unwrap();
             assert_eq!(bincode::deserialize::<Arp>(&bytes).unwrap(), arp);
         }
+    }
+
+    /// Checks the fields a record gained directly before `origin`.
+    ///
+    /// `new_fields` is the bincode form of those fields in struct order,
+    /// `existing` the text of all columns before them, and `new_columns` their
+    /// own columns.
+    fn assert_new_fields<T>(record: &T, new_fields: &[u8], existing: &str, new_columns: &[&str])
+    where
+        T: std::fmt::Debug
+            + serde::de::DeserializeOwned
+            + Display
+            + PartialEq
+            + ResponseRangeData
+            + Serialize,
+    {
+        let bytes = bincode::serialize(record).unwrap();
+        assert_eq!(&bincode::deserialize::<T>(&bytes).unwrap(), record);
+        let origin = bincode::serialize(&fixtures::origin()).unwrap();
+        assert!(bytes.ends_with(&[new_fields, &origin].concat()));
+
+        let text = format!(
+            "{existing}\t{}\t0000:3b:00.0\t100\t20",
+            new_columns.join("\t")
+        );
+        assert_eq!(record.to_string(), text);
+        assert_eq!(
+            assert_response_envelope(record, 1_000, "sensor"),
+            format!("{}\tsensor\t{text}", fmt_time(1_000))
+        );
+    }
+
+    #[test]
+    fn test_conn_new_fields() {
+        let existing = "192.168.4.76\t46378\t192.168.4.76\t80\t6\tSF\t\
+            1970-01-01T00:00:00.000001+00:00\t500\thttp\t77\t295\t397\t511\t21515\t27889";
+        for (continued, orig, resp, columns) in [
+            (true, 7, u64::MAX, ["true", "7", "18446744073709551615"]),
+            (false, 0, 0, ["false", "0", "0"]),
+        ] {
+            let conn = Conn {
+                continued,
+                orig_missed_bytes: orig,
+                resp_missed_bytes: resp,
+                ..fixtures::conn()
+            };
+            let new_fields = bincode::serialize(&(continued, orig, resp)).unwrap();
+            assert_new_fields(&conn, &new_fields, existing, &columns);
+        }
+    }
+
+    #[test]
+    fn test_tls_new_fields() {
+        let existing = "203.0.113.20\t443\t203.0.113.21\t443\t6\t\
+            1970-01-01T00:00:00.000009+00:00\t55\t13\t14\t1300\t1400\texample.com\th2\tja3\t\
+            TLS1.3\t4865,4866\t0,11\t4865\t0,23\tja3s\tserial\tUS\tOrg\texample.com\t\
+            1970-01-01T00:00:01.7+00:00\t1970-01-01T00:00:01.8+00:00\texample.com\tUS\tCA\t\
+            Unit\tCA\t0";
+        for (ja4, column) in [(JA4, JA4), ("", "-")] {
+            let tls = Tls {
+                ja4: ja4.to_string(),
+                ..fixtures::tls()
+            };
+            let new_fields = bincode::serialize(ja4).unwrap();
+            assert_new_fields(&tls, &new_fields, existing, &[column]);
+        }
+    }
+
+    #[test]
+    fn test_http_new_fields_keep_each_hash_at_its_file() {
+        let a = SHA256_A;
+        let b = SHA256_B;
+        let cases: [(&[&str], String); 8] = [
+            (&[], "-".to_string()),
+            (&[a], a.to_string()),
+            (&[""], String::new()),
+            (&["", ""], ",".to_string()),
+            (&["", a, b], format!(",{a},{b}")),
+            (&[a, "", b], format!("{a},,{b}")),
+            (&[a, b, ""], format!("{a},{b},")),
+            (&["", a, "", b, ""], format!(",{a},,{b},")),
+        ];
+        for (hashes, column) in cases {
+            let filenames: Vec<_> = (0..hashes.len()).map(|i| format!("{i}.txt")).collect();
+            let filenames_column = if filenames.is_empty() {
+                "-".to_string()
+            } else {
+                filenames.join(",")
+            };
+            let existing = format!(
+                "192.168.1.1\t80\t192.168.1.2\t443\t6\t1970-01-01T00:00:01+00:00\t0\t1\t1\t100\t\
+                 200\tGET\texample.com\t/path\t-\t1.1\tMozilla\t100\t200\t200\tOK\t-\t-\t-\t-\t\
+                 text/html\t-\t{filenames_column}\t-\t-\t-\t-\t-\t-\t-\t-\t-"
+            );
+            let http = Http {
+                filenames,
+                file_sha256: hashes.iter().map(ToString::to_string).collect(),
+                ..fixtures::http()
+            };
+            let new_fields = bincode::serialize(hashes).unwrap();
+            assert_new_fields(&http, &new_fields, &existing, &[&column]);
+            if !hashes.is_empty() {
+                assert_eq!(column.split(',').collect::<Vec<_>>(), hashes);
+            }
+        }
+    }
+
+    #[test]
+    fn test_smtp_new_fields() {
+        let existing = "192.0.2.1\t25\t192.0.2.2\t2525\t6\t1970-01-01T00:00:00.000003+00:00\t\
+            120\t4\t4\t400\t450\tsender@example.com\tFri, 05 Jan 2024 12:00:00 GMT\tSender\t\
+            recipient@example.com\tHello\tPostfix\tdelivered";
+        for (message_sha256, column) in [(SHA256_A, SHA256_A), ("", "-")] {
+            let smtp = Smtp {
+                message_sha256: message_sha256.to_string(),
+                ..fixtures::smtp()
+            };
+            let new_fields = bincode::serialize(message_sha256).unwrap();
+            assert_new_fields(&smtp, &new_fields, existing, &[column]);
+        }
+    }
+
+    #[test]
+    fn test_ldap_new_fields() {
+        let cases: [(&[i64], &str); 3] = [
+            (
+                &[8_000, 1_700_000_000_000_000_000],
+                "1970-01-01T00:00:00.000008+00:00,2023-11-14T22:13:20+00:00",
+            ),
+            (&[8_000], "1970-01-01T00:00:00.000008+00:00"),
+            (&[], "-"),
+        ];
+        let existing = "198.51.100.10\t389\t198.51.100.11\t389\t6\t\
+            1970-01-01T00:00:00.000008+00:00\t45\t11\t12\t1100\t1200\t1\t3\tbindRequest\t\
+            success\tdiagnostic\tcn=users,dc=example,dc=com\targ";
+        for (times, column) in cases {
+            let ldap = Ldap {
+                times: times.to_vec(),
+                ..fixtures::ldap()
+            };
+            let new_fields = bincode::serialize(times).unwrap();
+            assert_new_fields(&ldap, &new_fields, existing, &[column]);
+        }
+    }
+
+    #[test]
+    fn test_radius_new_fields() {
+        let existing = "198.51.100.30\t1812\t198.51.100.31\t1812\t17\t\
+            1970-01-01T00:00:00.000014+00:00\t105\t23\t24\t2300\t2400\t1\t1\t2\tauth\tresp_auth\t\
+            117,115,101,114\t112,97,115,115\t99,104,97,112\t198.51.100.100\t0\t\
+            115,116,97,116,101\t110,97,115,45,105,100\t5\tok\t1\t192.0.2.99\t\
+            99,97,108,108,101,114\t99,97,108,108,101,100\t112,111,114,116\t0,255,9,10,44";
+        let filled = Radius {
+            framed_ipv6_addrs: vec![
+                "2001:db8::1".parse().unwrap(),
+                "2001:db8::2".parse().unwrap(),
+            ],
+            framed_ipv6_prefixes: vec![
+                ("2001:db8:1::".parse().unwrap(), 48),
+                ("::".parse().unwrap(), 0),
+            ],
+            ..fixtures::radius()
+        };
+        // Zero is a value the attributes can carry, not their unknown value.
+        let zero = Radius {
+            acct_session_time: Some(0),
+            acct_terminate_cause: Some(0),
+            framed_interface_id: Some([0; 8]),
+            ..fixtures::radius()
+        };
+        let unknown = Radius {
+            acct_session_time: None,
+            acct_terminate_cause: None,
+            framed_ipv6_addrs: vec![],
+            framed_ipv6_prefixes: vec![],
+            framed_interface_id: None,
+            ..fixtures::radius()
+        };
+        let cases = [
+            (
+                filled,
+                [
+                    "3600",
+                    "1",
+                    "2001:db8::1,2001:db8::2",
+                    "2001:db8:1::/48,::/0",
+                    "021a2bfffe3c4d5e",
+                ],
+            ),
+            (
+                zero,
+                [
+                    "0",
+                    "0",
+                    "2001:db8::1",
+                    "2001:db8:1::/48",
+                    "0000000000000000",
+                ],
+            ),
+            (unknown, ["-"; 5]),
+        ];
+        for (radius, columns) in cases {
+            let new_fields = bincode::serialize(&(
+                radius.acct_session_time,
+                radius.acct_terminate_cause,
+                &radius.framed_ipv6_addrs,
+                &radius.framed_ipv6_prefixes,
+                radius.framed_interface_id,
+            ))
+            .unwrap();
+            assert_new_fields(&radius, &new_fields, existing, &columns);
+        }
+    }
+
+    #[test]
+    fn test_dhcp_new_fields() {
+        let existing = "192.0.2.60\t68\t192.0.2.61\t67\t17\t1970-01-01T00:00:00.000013+00:00\t\
+            95\t21\t22\t2100\t2200\t5\t0.0.0.0\t192.0.2.70\t192.0.2.1\t0.0.0.0\t255.255.255.0\t\
+            192.0.2.1\t192.0.2.2\t192.0.2.80\t86400\t192.0.2.1\t1,3,6\tdhcp offer\t43200\t64800\t\
+            1,2,3\t1\t0,1,2,3,4,5\t53:05\t2271560481\t0,26,43,60,77,94\t00:aa:bb:cc:dd:ef\t2\t1\t\
+            3\t32768\tserver\tbootfile\t64";
+        let cases: [(&[u8], Option<u16>, [&str; 2]); 2] = [
+            (&[53, 61, 57, 12], Some(1_500), ["53,61,57,12", "1500"]),
+            (&[], None, ["-", "-"]),
+        ];
+        for (option_codes, max_msg_size, columns) in cases {
+            let dhcp = Dhcp {
+                option_codes: option_codes.to_vec(),
+                max_msg_size,
+                ..fixtures::dhcp(vec![(53, vec![5])])
+            };
+            let new_fields = bincode::serialize(&(option_codes, max_msg_size)).unwrap();
+            assert_new_fields(&dhcp, &new_fields, existing, &columns);
+        }
+    }
+
+    fn ftp_command() -> FtpCommand {
+        fixtures::ftp().commands.remove(0)
+    }
+
+    /// Splits a `commands` column into the elements of each command, as its
+    /// documentation tells readers to.
+    fn split_ftp_commands(column: &str) -> Vec<Vec<&str>> {
+        column
+            .strip_prefix('(')
+            .unwrap()
+            .strip_suffix(')')
+            .unwrap()
+            .split("),(")
+            .map(|command| command.split(',').collect())
+            .collect()
+    }
+
+    fn unescape_ftp_element(element: &str) -> String {
+        element
+            .replace("%2C", ",")
+            .replace("%28", "(")
+            .replace("%29", ")")
+            .replace("%25", "%")
+    }
+
+    #[test]
+    fn test_ftp_commands_bincode_and_display() {
+        let prefix = "203.0.113.10\t21\t203.0.113.11\t21\t6\t1970-01-01T00:00:00.000006+00:00\t\
+            30\t7\t8\t700\t800\tftp_user\tftp_pass";
+        let filled = ftp_command();
+        let unknown = FtpCommand {
+            reply_msg: String::new(),
+            file: String::new(),
+            time: 0,
+            file_sha256: String::new(),
+            user: String::new(),
+            ..ftp_command()
+        };
+        let filled_text = format!(
+            "(LIST,150,Here comes the directory listing,true,203.0.113.10,203.0.113.11,2121,\
+             file.txt,1024,id123,1970-01-01T00:00:00.00000601+00:00,{SHA256_A},ftp_user)"
+        );
+        let unknown_text = "(LIST,150,-,true,203.0.113.10,203.0.113.11,2121,-,1024,id123,\
+            1970-01-01T00:00:00+00:00,-,-)";
+
+        for command in [&filled, &unknown] {
+            let bytes = bincode::serialize(command).unwrap();
+            assert_eq!(
+                &bincode::deserialize::<FtpCommand>(&bytes).unwrap(),
+                command
+            );
+            let new_fields =
+                bincode::serialize(&(command.time, &command.file_sha256, &command.user)).unwrap();
+            assert!(bytes.ends_with(&new_fields));
+        }
+
+        for (commands, column) in [
+            (vec![], "-".to_string()),
+            (vec![filled.clone()], filled_text.clone()),
+            (vec![unknown.clone()], unknown_text.to_string()),
+            (
+                vec![filled, unknown],
+                format!("{filled_text},{unknown_text}"),
+            ),
+        ] {
+            let new_fields = bincode::serialize(&commands).unwrap();
+            let ftp = Ftp {
+                commands,
+                ..fixtures::ftp()
+            };
+            assert_new_fields(&ftp, &new_fields, prefix, &[&column]);
+        }
+    }
+
+    #[test]
+    fn test_ftp_command_list_is_split_and_unescaped() {
+        const VALUES: [&str; 9] = [
+            ",",
+            "(",
+            ")",
+            "),(",
+            "%",
+            "%2C",
+            "%252C%28%29%25",
+            "(a),(b,c) 100%, \u{d55c}\u{ae00}",
+            "",
+        ];
+        let set_element: [fn(&mut FtpCommand, String); 3] = [
+            |command, value| command.reply_msg = value,
+            |command, value| command.file = value,
+            |command, value| command.user = value,
+        ];
+        let mut commands = Vec::new();
+        for value in VALUES {
+            for set in set_element {
+                let mut command = ftp_command();
+                set(&mut command, value.to_string());
+                commands.push(command);
+            }
+            let mut command = ftp_command();
+            for set in set_element {
+                set(&mut command, value.to_string());
+            }
+            commands.push(command);
+        }
+
+        let mut lists: Vec<_> = commands.iter().map(|c| vec![c.clone()]).collect();
+        lists.push(commands);
+        for commands in lists {
+            let ftp = Ftp {
+                commands,
+                ..fixtures::ftp()
+            };
+            let fields = display_fields(&ftp);
+            assert_eq!(fields.len(), 17);
+            let split = split_ftp_commands(&fields[13]);
+            assert_eq!(split.len(), ftp.commands.len());
+            for (elements, command) in split.iter().zip(&ftp.commands) {
+                assert_eq!(elements.len(), 13);
+                for (index, original) in [
+                    (2, &command.reply_msg),
+                    (7, &command.file),
+                    (12, &command.user),
+                ] {
+                    let expected = if original.is_empty() { "-" } else { original };
+                    assert_eq!(unescape_ftp_element(elements[index]), expected);
+                }
+                assert_eq!(elements[0], "LIST");
+                assert_eq!(elements[9], "id123");
+                assert_eq!(elements[11], SHA256_A);
+            }
+        }
+    }
+
+    #[test]
+    fn test_ftp_command_escapes_the_text_form_only() {
+        let value = "a%,(b)\t\r\n%2C";
+        let command = FtpCommand {
+            reply_msg: value.to_string(),
+            file: value.to_string(),
+            user: value.to_string(),
+            ..ftp_command()
+        };
+
+        let escaped = "a%25%2C%28b%29   %252C";
+        let text = command.to_string();
+        let split = split_ftp_commands(&text);
+        let elements = split.first().unwrap();
+        for index in [2, 7, 12] {
+            assert_eq!(elements[index], escaped);
+        }
+
+        let bytes = bincode::serialize(&command).unwrap();
+        assert_eq!(bincode::deserialize::<FtpCommand>(&bytes).unwrap(), command);
+        let raw = bincode::serialize(value).unwrap();
+        let raw_count = bytes.windows(raw.len()).filter(|w| *w == raw).count();
+        assert_eq!(raw_count, 3);
     }
 }
