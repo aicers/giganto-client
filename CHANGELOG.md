@@ -4,6 +4,16 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.40.0](https://github.com/aicers/giganto-client/compare/0.39.0...0.40.0) - 2026-12-24
+
+### Added
+
+- [**breaking**] read the policy id and request order from the time series stream start message ([#389](https://github.com/aicers/giganto-client/pull/389))
+
+### Other
+
+- update shared instruction blocks to 0.7.4 ([#386](https://github.com/aicers/giganto-client/pull/386))
+
 ## [0.39.0](https://github.com/aicers/giganto-client/compare/0.38.0...0.39.0) - 2026-12-24
 
 ### Added
