@@ -538,6 +538,8 @@ fn test_node_stream_record_type() {
 fn test_pcap_extract_request_payload() {
     use std::net::IpAddr;
 
+    use crate::ingest::network::CaptureOrigin;
+
     let pcap_filters = vec![
         PcapFilter {
             start_time: 1_234_567_890,
@@ -548,6 +550,7 @@ fn test_pcap_extract_request_payload() {
             dst_port: 443,
             proto: 6, // TCP
             end_time: 1_234_567_950,
+            origin: None,
         },
         PcapFilter {
             start_time: 1_234_567_900,
@@ -558,6 +561,11 @@ fn test_pcap_extract_request_payload() {
             dst_port: 2222,
             proto: 6, // TCP
             end_time: 1_234_567_960,
+            origin: Some(CaptureOrigin {
+                input_port: "0000:3b:00.0".to_string(),
+                channel_vlan: Some(100),
+                vlan: None,
+            }),
         },
     ];
 

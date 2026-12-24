@@ -3,6 +3,7 @@ use serde::de::DeserializeOwned;
 use super::*;
 
 const TIME: i64 = 1_000_000_001;
+const ORIGIN_COLUMNS: [&str; 3] = ["0000:3b:00.0", "100", "20"];
 const MAC: [u8; 6] = [0, 10, 188, 222, 240, 18];
 
 fn json<T: Serialize>(value: &T) -> String {
@@ -39,6 +40,22 @@ where
     T: DeserializeOwned + Eq + std::fmt::Debug,
 {
     assert_eq!(&serde_json::from_str::<T>(column).unwrap(), expected);
+}
+
+fn origin(populated: bool) -> CaptureOrigin {
+    if populated {
+        CaptureOrigin {
+            input_port: "0000:3b:00.0".into(),
+            channel_vlan: Some(100),
+            vlan: Some(20),
+        }
+    } else {
+        CaptureOrigin::default()
+    }
+}
+
+fn origin_columns(populated: bool) -> [String; 3] {
+    if populated { ORIGIN_COLUMNS } else { ["-"; 3] }.map(str::to_owned)
 }
 
 fn common_columns(mac: bool) -> Vec<String> {
@@ -82,6 +99,7 @@ fn tcp_syn_contract() {
             window_scale: populated.then_some(7),
             mss: populated.then_some(1460),
             options: if populated { vec![2, 1, 3, 0] } else { vec![] },
+            origin: origin(populated),
         };
         let mut expected = common_columns(populated);
         expected.extend(
@@ -97,8 +115,9 @@ fn tcp_syn_contract() {
             ]
             .map(str::to_owned),
         );
+        expected.extend(origin_columns(populated));
         let columns = assert_record(&record, &expected);
-        assert_eq!(columns.len(), 14);
+        assert_eq!(columns.len(), 17);
         if populated {
             assert_json(columns.get(13).unwrap(), &record.options);
         }
@@ -117,7 +136,8 @@ fn tcp_syn_contract() {
             window,
             window_scale,
             mss,
-            options
+            options,
+            origin
         );
     }
 }
@@ -188,6 +208,7 @@ macro_rules! dns_discovery_contract {
                         vec![]
                     },
                     edns: populated.then(edns),
+                    origin: origin(populated),
                 };
                 let mut expected = common_columns(populated);
                 expected.extend(["42".into(), "33792".into()]);
@@ -202,8 +223,9 @@ macro_rules! dns_discovery_contract {
                 } else {
                     expected.extend(vec!["-".into(); 5]);
                 }
+                expected.extend(origin_columns(populated));
                 let columns = assert_record(&record, &expected);
-                assert_eq!(columns.len(), 13);
+                assert_eq!(columns.len(), 16);
                 if populated {
                     assert_json(columns.get(8).unwrap(), &record.questions);
                     assert_json(columns.get(9).unwrap(), &record.answers);
@@ -227,7 +249,8 @@ macro_rules! dns_discovery_contract {
                     answers,
                     authorities,
                     additionals,
-                    edns
+                    edns,
+                    origin
                 );
             }
         }
@@ -306,6 +329,7 @@ fn nbns_contract() {
             answers: records,
             authorities: vec![],
             additionals: vec![],
+            origin: origin(populated),
         };
         let record = if populated {
             Nbns {
@@ -338,8 +362,9 @@ fn nbns_contract() {
         } else {
             expected.extend(vec!["-".into(); 4]);
         }
+        expected.extend(origin_columns(populated));
         let columns = assert_record(&record, &expected);
-        assert_eq!(columns.len(), 12);
+        assert_eq!(columns.len(), 15);
         if populated {
             assert_json(columns.get(8).unwrap(), &record.questions);
             assert_json(columns.get(9).unwrap(), &record.answers);
@@ -375,7 +400,8 @@ fn nbns_contract() {
             questions,
             answers,
             authorities,
-            additionals
+            additionals,
+            origin
         );
     }
 }
@@ -463,6 +489,7 @@ fn ssdp_contract() {
             } else {
                 vec![]
             },
+            origin: origin(populated),
         };
         let mut expected = common_columns(populated);
         expected.push(if populated {
@@ -475,8 +502,9 @@ fn ssdp_contract() {
         } else {
             "-".into()
         });
+        expected.extend(origin_columns(populated));
         let columns = assert_record(&record, &expected);
-        assert_eq!(columns.len(), 8);
+        assert_eq!(columns.len(), 11);
         if populated {
             assert_json(columns.get(7).unwrap(), &record.headers);
             assert_wire_fields!(record.headers.first().unwrap(), name, value);
@@ -490,7 +518,8 @@ fn ssdp_contract() {
             start_time,
             eth_src_mac,
             start_line,
-            headers
+            headers,
+            origin
         );
     }
 }
@@ -569,6 +598,7 @@ fn dhcpv6_fixture() -> Dhcpv6 {
         }],
         status: Some(status(1)),
         options: options(65001),
+        origin: origin(true),
     }
 }
 
@@ -602,6 +632,7 @@ fn dhcpv6_contract() {
                 ia_pd: vec![],
                 status: None,
                 options: vec![],
+                origin: origin(false),
                 ..full.clone()
             }
         };
@@ -627,8 +658,9 @@ fn dhcpv6_contract() {
         } else {
             expected.extend(vec!["-".into(); 4]);
         }
+        expected.extend(origin_columns(populated));
         let columns = assert_record(&record, &expected);
-        assert_eq!(columns.len(), 15);
+        assert_eq!(columns.len(), 18);
         if populated {
             assert_json(columns.get(6).unwrap(), &record.relays);
             assert_json(columns.get(11).unwrap(), &record.ia_na);
@@ -652,7 +684,8 @@ fn dhcpv6_contract() {
             ia_na,
             ia_pd,
             status,
-            options
+            options,
+            origin
         );
     }
 }

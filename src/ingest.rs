@@ -167,6 +167,15 @@ fn bytes_to_hex_or_default(bytes: &[u8]) -> String {
     }
 }
 
+/// Formats values as a JSON array, or `-` when there are none.
+fn display_json_list<T: Serialize>(values: &[T]) -> Result<String, std::fmt::Error> {
+    if values.is_empty() {
+        Ok("-".to_string())
+    } else {
+        serde_json::to_string(values).map_err(|_| std::fmt::Error)
+    }
+}
+
 fn to_string_or_empty<T: Display>(option: Option<T>) -> String {
     match option {
         Some(val) => val.to_string(),
@@ -273,6 +282,7 @@ mod tests {
             resp_pkts: 511,
             orig_l2_bytes: 21515,
             resp_l2_bytes: 27889,
+            origin: super::network::CaptureOrigin::default(),
         };
         wait(
             "super::send_event",

@@ -13,7 +13,10 @@ use self::{
     range::{MessageCode, RangeStatus, ResponseRangeData},
     stream::{RequestStreamRecord, StreamRequestPayload},
 };
-use crate::frame::{self, RecvError, SendError, recv_bytes, recv_raw, send_bytes, send_raw};
+use crate::{
+    frame::{self, RecvError, SendError, recv_bytes, recv_raw, send_bytes, send_raw},
+    ingest::network::CaptureOrigin,
+};
 
 /// The error type for a publish failure.
 #[allow(clippy::module_name_repetitions)]
@@ -74,6 +77,10 @@ pub struct PcapFilter {
     pub dst_port: u16,
     pub proto: u8,
     pub end_time: i64,
+    /// The capture point of the requested traffic. `None` leaves it
+    /// unspecified, so packets from several channels may be mixed. A receiver
+    /// may ignore this field.
+    pub origin: Option<CaptureOrigin>,
 }
 
 /// One data frame of a time series generator stream, as returned by
@@ -543,7 +550,7 @@ mod tests {
     use std::str::FromStr;
 
     use crate::frame;
-    use crate::ingest::network::Conn;
+    use crate::ingest::network::{CaptureOrigin, Conn};
     use crate::publish::{PublishError, recv_ack_response};
     use crate::test::{channel, wait};
 
@@ -562,6 +569,7 @@ mod tests {
             dst_port: 80,
             proto: 6,
             end_time: 67890,
+            origin: None,
         }
     }
 
@@ -650,6 +658,7 @@ mod tests {
             resp_pkts: 511,
             orig_l2_bytes: 21515,
             resp_l2_bytes: 27889,
+            origin: CaptureOrigin::default(),
         }
     }
 
@@ -1279,6 +1288,11 @@ mod tests {
             dst_port: 80,
             proto: 6,
             end_time: 1000,
+            origin: Some(CaptureOrigin {
+                input_port: "0000:3b:00.0".to_string(),
+                channel_vlan: Some(100),
+                vlan: Some(20),
+            }),
         };
         let send_filter = p_filter.clone();
 
@@ -2603,6 +2617,7 @@ mod tests {
             dst_port: 8443,
             proto: 6,
             end_time: 2000,
+            origin: Some(CaptureOrigin::default()),
         };
 
         let serialized = bincode::serialize(&filter).unwrap();
@@ -2610,6 +2625,40 @@ mod tests {
 
         assert_eq!(deserialized.src_addr, filter.src_addr);
         assert_eq!(deserialized.dst_addr, filter.dst_addr);
+    }
+
+    /// Tests that `origin` is the last field of `PcapFilter` and survives a
+    /// round trip whether it is absent, empty or filled.
+    #[test]
+    fn test_pcap_filter_origin() {
+        let filled = CaptureOrigin {
+            input_port: "0000:3b:00.0".to_string(),
+            channel_vlan: Some(100),
+            vlan: Some(20),
+        };
+        for origin in [None, Some(CaptureOrigin::default()), Some(filled)] {
+            let filter = super::PcapFilter {
+                origin,
+                ..sample_pcap_filter()
+            };
+
+            let serialized = bincode::serialize(&filter).unwrap();
+            let deserialized: super::PcapFilter = bincode::deserialize(&serialized).unwrap();
+            assert_eq!(deserialized, filter);
+            // A tuple independently pins the serialized field order.
+            let fields = (
+                filter.start_time,
+                &filter.sensor,
+                filter.src_addr,
+                filter.src_port,
+                filter.dst_addr,
+                filter.dst_port,
+                filter.proto,
+                filter.end_time,
+                &filter.origin,
+            );
+            assert_eq!(serialized, bincode::serialize(&fields).unwrap());
+        }
     }
 
     /// Tests `PcapFilter` equality and hashing.
