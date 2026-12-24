@@ -6,6 +6,7 @@ pub mod host_state;
 pub mod log;
 pub mod netflow;
 pub mod network;
+pub mod packet_source;
 pub mod statistics;
 pub mod sysmon;
 pub mod timeseries;
@@ -22,6 +23,13 @@ use crate::frame::{self, RecvError, SendError};
 pub struct Packet {
     pub packet_timestamp: i64,
     pub packet: Vec<u8>,
+    /// The recording sensor of the request that this packet answers, copied
+    /// from [`PcapFilter::sensor`](crate::publish::PcapFilter::sensor).
+    ///
+    /// The recording sensor is the one whose record describes the session. The
+    /// sender of this record may be a different sensor. A sensor does not know
+    /// its own name, so it cannot fill this field in any other way.
+    pub requested_sensor: String,
 }
 
 /// Sends the record type. (`RawEventKind`)
@@ -186,6 +194,23 @@ fn to_string_or_empty<T: Display>(option: Option<T>) -> String {
 #[cfg(test)]
 mod tests {
     use crate::test::wait;
+
+    #[test]
+    fn packet_field_order() {
+        let packet = super::Packet {
+            packet_timestamp: 1234,
+            packet: vec![1, 2, 3],
+            requested_sensor: "sensor1".to_string(),
+        };
+        let encoded = bincode::serialize(&packet).unwrap();
+        // A tuple independently pins the serialized field order.
+        let fields = (1234_i64, vec![1_u8, 2, 3], "sensor1");
+        assert_eq!(encoded, bincode::serialize(&fields).unwrap());
+        assert_eq!(
+            bincode::deserialize::<super::Packet>(&encoded).unwrap(),
+            packet
+        );
+    }
 
     #[tokio::test]
     async fn send_event_serialization_failure_leaves_stream_unchanged() {

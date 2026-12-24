@@ -79,8 +79,53 @@ pub struct PcapFilter {
     pub end_time: i64,
     /// The capture point of the requested traffic. `None` leaves it
     /// unspecified, so packets from several channels may be mixed. A receiver
-    /// may ignore this field.
+    /// may ignore this field, except where the flags of a
+    /// [`SensorPcapRequest`] say how to use it.
     pub origin: Option<CaptureOrigin>,
+}
+
+/// A PCAP request as Giganto sends it to a sensor, with
+/// [`pcap_extract_request`].
+///
+/// The recording sensor is the one whose record describes the session, that is
+/// [`PcapFilter::sensor`]. A storing sensor is one that stores packets. The
+/// receiver of this request is a storing sensor, which may be the recording
+/// sensor itself. It copies [`PcapFilter::sensor`] to
+/// [`Packet::requested_sensor`](crate::ingest::Packet::requested_sensor) in the
+/// records it returns.
+///
+/// This crate carries the flags and does not enforce what they ask.
+#[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub struct SensorPcapRequest {
+    /// The requested session, unchanged from the original request.
+    pub filter: PcapFilter,
+    /// Whether the request is on behalf of another sensor, that is, the
+    /// receiver is not the recording sensor.
+    ///
+    /// When `true`:
+    ///
+    /// * The input port in [`PcapFilter::origin`] belongs to the recording
+    ///   sensor, so the receiver does not narrow the search by it.
+    /// * The receiver widens the time range by 2 seconds on each side, because
+    ///   the clocks of two sensors can differ, and also returns the matching
+    ///   packets in the widened part.
+    /// * The records the receiver returns keep [`PcapFilter::start_time`] as
+    ///   received as their timestamp, not the widened start.
+    pub on_behalf: bool,
+    /// Whether packets are compared with the VLANs in [`PcapFilter::origin`].
+    ///
+    /// When `true`:
+    ///
+    /// * With `channel_vlan`, a packet matches when its outermost VLAN is that
+    ///   one.
+    /// * With neither `channel_vlan` nor `vlan`, a packet matches when it is
+    ///   untagged.
+    /// * With only `vlan`, a packet matches when it is untagged or its
+    ///   outermost VLAN is that one.
+    ///
+    /// When `false`, or when the filter has no `origin`, VLANs are not
+    /// compared.
+    pub compare_vlans: bool,
 }
 
 /// The parts of a time series generator stream start message, as returned by
@@ -474,6 +519,9 @@ pub async fn receive_raw_events(
 
 /// Sends pcap extract request to sensor and receives request acknowledge from sensor
 ///
+/// The filter and both flags of `request` reach the sensor unchanged. See
+/// [`SensorPcapRequest`] for what the flags ask of it.
+///
 /// # Errors
 ///
 /// * `PublishError::ConnectionLost`: if quinn connection is lost
@@ -485,16 +533,16 @@ pub async fn receive_raw_events(
 /// * `PublishError::CloseStreamError`: if duplicate stream close calls are requested.
 pub async fn pcap_extract_request(
     conn: &Connection,
-    pcap_filter: &PcapFilter,
+    request: &SensorPcapRequest,
 ) -> Result<(), PublishError> {
     //open target sensor's channel
     let (mut send, mut recv) = conn.open_bi().await?;
 
-    // serialize pcapfilter data
-    let filter = bincode::serialize(pcap_filter)?;
+    // serialize request data
+    let request = bincode::serialize(request)?;
 
     // send pacp extract request to sensor
-    send_raw(&mut send, &filter).await?;
+    send_raw(&mut send, &request).await?;
     send.finish()?;
 
     // receive pcap extract acknowledge from sensor
@@ -503,6 +551,9 @@ pub async fn pcap_extract_request(
 }
 
 /// Receives pcap extract request from giganto and sends request acknowledge to giganto
+///
+/// The filter and both flags are returned as giganto sent them. See
+/// [`SensorPcapRequest`] for what the flags ask of the sensor.
 ///
 /// # Errors
 ///
@@ -514,14 +565,14 @@ pub async fn pcap_extract_request(
 pub async fn pcap_extract_response(
     mut send: SendStream,
     mut recv: RecvStream,
-) -> Result<PcapFilter, PublishError> {
-    // Recieve pcap extract request filter
+) -> Result<SensorPcapRequest, PublishError> {
+    // Receive pcap extract request
     let mut buf = Vec::new();
-    match frame::recv::<PcapFilter>(&mut recv, &mut buf).await {
-        Ok(filter) => {
+    match frame::recv::<SensorPcapRequest>(&mut recv, &mut buf).await {
+        Ok(request) => {
             // Send ack response (Ok())
             send_ok(&mut send, &mut buf, ()).await?;
-            Ok(filter)
+            Ok(request)
         }
         Err(err) => {
             // Send ack response (Err())
@@ -609,6 +660,40 @@ mod tests {
             end_time: 67890,
             origin: None,
         }
+    }
+
+    /// Helper to create a sample `SensorPcapRequest` for testing.
+    fn sample_sensor_pcap_request() -> super::SensorPcapRequest {
+        super::SensorPcapRequest {
+            filter: sample_pcap_filter(),
+            on_behalf: true,
+            compare_vlans: false,
+        }
+    }
+
+    /// Requests with each combination of the flags, with and without `origin`.
+    fn all_sensor_pcap_requests() -> Vec<super::SensorPcapRequest> {
+        let origin = CaptureOrigin {
+            input_port: "0000:3b:00.0".to_string(),
+            channel_vlan: Some(100),
+            vlan: Some(20),
+        };
+        let mut requests = Vec::new();
+        for origin in [None, Some(origin)] {
+            for (on_behalf, compare_vlans) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                requests.push(super::SensorPcapRequest {
+                    filter: super::PcapFilter {
+                        origin: origin.clone(),
+                        ..sample_pcap_filter()
+                    },
+                    on_behalf,
+                    compare_vlans,
+                });
+            }
+        }
+        requests
     }
 
     /// Builder for `RequestSemiSupervisedStream` payloads.
@@ -1331,52 +1416,131 @@ mod tests {
 
     #[tokio::test]
     async fn test_pcap_extract_roundtrip() {
-        use crate::publish::PcapFilter;
-
         let channel = channel().await;
 
-        // send/recv pcap extract request
-        let p_filter = PcapFilter {
-            start_time: 12345,
-            sensor: "hello".to_string(),
-            src_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
-            src_port: 46378,
-            dst_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
-            dst_port: 80,
-            proto: 6,
-            end_time: 1000,
-            origin: Some(CaptureOrigin {
-                input_port: "0000:3b:00.0".to_string(),
-                channel_vlan: Some(100),
-                vlan: Some(20),
-            }),
-        };
-        let send_filter = p_filter.clone();
+        for request in all_sensor_pcap_requests() {
+            let responding = async {
+                let (send, recv) = wait(
+                    "channel.client.conn.accept_bi",
+                    channel.client.conn.accept_bi(),
+                )
+                .await
+                .unwrap();
+                wait(
+                    "super::pcap_extract_response",
+                    super::pcap_extract_response(send, recv),
+                )
+                .await
+            };
+            let (sent, received) = tokio::join!(
+                wait(
+                    "super::pcap_extract_request",
+                    super::pcap_extract_request(&channel.server.conn, &request),
+                ),
+                responding,
+            );
+            sent.unwrap();
+            assert_eq!(received.unwrap(), request);
+        }
+    }
 
-        let handle = tokio::spawn(async move {
+    /// Sends `body` under `code` over a new stream, answers it with `answer`,
+    /// and returns the received body and the outcome the requester sees.
+    async fn exchange_node_request<T: serde::Serialize>(
+        channel: &crate::test::Channel,
+        code: super::range::MessageCode,
+        body: &T,
+        answer: Result<(), &str>,
+    ) -> (Vec<u8>, Result<(), PublishError>) {
+        let requesting = async {
+            let (mut send, mut recv) = wait("opening a stream", channel.client.conn.open_bi())
+                .await
+                .unwrap();
             wait(
-                "super::pcap_extract_request",
-                super::pcap_extract_request(&channel.server.conn, &send_filter),
+                "super::send_range_data_request",
+                super::send_range_data_request(&mut send, code, body),
             )
             .await
-        });
+            .unwrap();
+            wait("recv_ack_response", recv_ack_response(&mut recv)).await
+        };
+        let answering = async {
+            let (mut send, mut recv) = wait("accepting a stream", channel.server.conn.accept_bi())
+                .await
+                .unwrap();
+            let (received_code, received) = wait(
+                "super::receive_range_data_request",
+                super::receive_range_data_request(&mut recv),
+            )
+            .await
+            .unwrap();
+            assert_eq!(received_code, code);
+            let mut buf = Vec::new();
+            match answer {
+                Ok(()) => wait("super::send_ok", super::send_ok(&mut send, &mut buf, ())).await,
+                Err(e) => wait("super::send_err", super::send_err(&mut send, &mut buf, e)).await,
+            }
+            .unwrap();
+            received
+        };
+        let (outcome, received) = tokio::join!(requesting, answering);
+        (received, outcome)
+    }
 
-        let (send, recv) = wait(
-            "channel.client.conn.accept_bi",
-            channel.client.conn.accept_bi(),
-        )
-        .await
-        .unwrap();
-        let data = wait(
-            "super::pcap_extract_response",
-            super::pcap_extract_response(send, recv),
-        )
-        .await
-        .unwrap();
-        assert_eq!(data, p_filter);
+    #[tokio::test]
+    async fn test_pcap_to_recording_node_roundtrip() {
+        use super::range::MessageCode;
 
-        let res = wait("joining task handle", handle).await.unwrap();
-        assert!(res.is_ok());
+        let channel = channel().await;
+        let filter = super::PcapFilter {
+            origin: Some(CaptureOrigin::default()),
+            ..sample_pcap_filter()
+        };
+        for answer in [Ok(()), Err("the sensor is unknown")] {
+            let (body, outcome) =
+                exchange_node_request(&channel, MessageCode::PcapToRecordingNode, &filter, answer)
+                    .await;
+            let received: super::PcapFilter = bincode::deserialize(&body).unwrap();
+            assert_eq!(received, filter);
+            match answer {
+                Ok(()) => outcome.unwrap(),
+                Err(text) => assert!(matches!(
+                    outcome,
+                    Err(PublishError::PcapRequestFail(msg)) if msg == text
+                )),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_pcap_to_storing_node_roundtrip() {
+        use super::range::{MessageCode, StoringNodePcapRequest};
+
+        let channel = channel().await;
+        for request in all_sensor_pcap_requests() {
+            let request = StoringNodePcapRequest {
+                storing_sensor: "storing-sensor".to_string(),
+                request,
+            };
+            for answer in [Ok(()), Err("the sensor is not connected")] {
+                let (body, outcome) = exchange_node_request(
+                    &channel,
+                    MessageCode::PcapToStoringNode,
+                    &request,
+                    answer,
+                )
+                .await;
+                let received: StoringNodePcapRequest = bincode::deserialize(&body).unwrap();
+                assert_eq!(received, request);
+                match answer {
+                    Ok(()) => outcome.unwrap(),
+                    Err(text) => assert!(matches!(
+                        outcome,
+                        Err(PublishError::PcapRequestFail(msg)) if msg == text
+                    )),
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -1662,7 +1826,7 @@ mod tests {
     async fn test_pcap_extract_response_err() {
         let mut channel = channel().await;
 
-        // Send invalid data that will fail deserialization to PcapFilter
+        // Send invalid data that will fail deserialization to SensorPcapRequest
         wait(
             "frame::send_raw",
             frame::send_raw(&mut channel.server.send, b"invalid data"),
@@ -2094,7 +2258,7 @@ mod tests {
             let mut buf = Vec::new();
             wait(
                 "frame::recv",
-                frame::recv::<super::PcapFilter>(&mut recv, &mut buf),
+                frame::recv::<super::SensorPcapRequest>(&mut recv, &mut buf),
             )
             .await
             .unwrap();
@@ -2108,7 +2272,7 @@ mod tests {
 
         let res = wait(
             "super::pcap_extract_request",
-            super::pcap_extract_request(&channel.client.conn, &sample_pcap_filter()),
+            super::pcap_extract_request(&channel.client.conn, &sample_sensor_pcap_request()),
         )
         .await;
         assert!(matches!(
@@ -2127,7 +2291,7 @@ mod tests {
 
         let res = wait(
             "super::pcap_extract_request",
-            super::pcap_extract_request(&channel.client.conn, &sample_pcap_filter()),
+            super::pcap_extract_request(&channel.client.conn, &sample_sensor_pcap_request()),
         )
         .await;
         assert!(matches!(res, Err(PublishError::ConnectionLost(_))));
@@ -2145,7 +2309,7 @@ mod tests {
             let mut buf = Vec::new();
             wait(
                 "frame::recv",
-                frame::recv::<super::PcapFilter>(&mut recv, &mut buf),
+                frame::recv::<super::SensorPcapRequest>(&mut recv, &mut buf),
             )
             .await
             .unwrap();
@@ -2154,7 +2318,7 @@ mod tests {
 
         let res = wait(
             "super::pcap_extract_request",
-            super::pcap_extract_request(&channel.client.conn, &sample_pcap_filter()),
+            super::pcap_extract_request(&channel.client.conn, &sample_sensor_pcap_request()),
         )
         .await;
         assert!(matches!(res, Err(PublishError::ReadError(_))));
@@ -2176,7 +2340,7 @@ mod tests {
 
         let res = wait(
             "super::pcap_extract_request",
-            super::pcap_extract_request(&channel.client.conn, &sample_pcap_filter()),
+            super::pcap_extract_request(&channel.client.conn, &sample_sensor_pcap_request()),
         )
         .await;
         assert!(matches!(res, Err(PublishError::ConnectionClosed)));
@@ -2724,6 +2888,23 @@ mod tests {
                 &filter.origin,
             );
             assert_eq!(serialized, bincode::serialize(&fields).unwrap());
+        }
+    }
+
+    /// Tests that `SensorPcapRequest` survives a round trip for every flag
+    /// value, and that a bare `PcapFilter` is not taken for one.
+    #[test]
+    fn test_sensor_pcap_request_serde() {
+        for request in all_sensor_pcap_requests() {
+            let serialized = bincode::serialize(&request).unwrap();
+            let deserialized: super::SensorPcapRequest = bincode::deserialize(&serialized).unwrap();
+            assert_eq!(deserialized, request);
+            // A tuple independently pins the serialized field order.
+            let fields = (&request.filter, request.on_behalf, request.compare_vlans);
+            assert_eq!(serialized, bincode::serialize(&fields).unwrap());
+
+            let bare = bincode::serialize(&request.filter).unwrap();
+            assert!(bincode::deserialize::<super::SensorPcapRequest>(&bare).is_err());
         }
     }
 
