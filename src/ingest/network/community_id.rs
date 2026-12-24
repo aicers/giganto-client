@@ -9,7 +9,7 @@ use sha1::{Digest, Sha1};
 
 use super::{
     Arp, Bootp, Conn, DceRpc, Dhcp, Dhcpv6, Dns, Ftp, Http, Icmp, Kerberos, Ldap, Llmnr,
-    MalformedDns, Mdns, Mqtt, Nbns, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
+    MalformedDns, Mdns, Mqtt, Nbns, Ndp, Nfs, Ntlm, Radius, Rdp, Smb, Smtp, Ssdp, Ssh, TcpSyn, Tls,
 };
 
 const VERSION_PREFIX: &str = "1:";
@@ -156,6 +156,19 @@ impl CommunityId for Icmp {
             self.resp_addr,
             u16::from(self.icmp_code),
             self.proto,
+            seed,
+        ))
+    }
+}
+
+impl CommunityId for Ndp {
+    fn community_id(&self, seed: u16) -> Option<String> {
+        Some(community_id(
+            self.orig_addr,
+            u16::from(self.icmp_type),
+            self.resp_addr,
+            u16::from(self.icmp_code),
+            PROTO_ICMPV6,
             seed,
         ))
     }

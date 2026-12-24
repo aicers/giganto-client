@@ -1528,6 +1528,89 @@ impl ResponseRangeData for Tls {
     }
 }
 
+/// A record of one SMB session setup, tree connect or open file, or of the
+/// encrypted traffic of one session.
+///
+/// The producer supplies the values by the rules below; this crate neither
+/// computes nor validates them.
+///
+/// # When a record is emitted
+///
+/// For SMB2 and SMB3, there is one record for each session setup result, each
+/// tree connect and each open file, not one per read or write.
+///
+/// - An open file is emitted when it is closed, and a failed open at once.
+/// - A file that stays open is emitted in parts: when the connection's [`Conn`]
+///   record ends, and when a new command arrives more than 5 minutes after the
+///   file's last record. From the second part on, `continued` is `true` and the
+///   byte counts cover only what followed the previous part. A file with no
+///   command since its last record is not emitted again.
+/// - Encrypted traffic is emitted once per connection and session, when its
+///   first encrypted message is seen, with `encrypted` set to `true`.
+///
+/// `start_time` and `duration` cover the first to the last command in the
+/// record.
+///
+/// # Later parts of an open file
+///
+/// Later parts repeat `command` and the fields that describe the open
+/// (`status`, `path`, `service`, `file_name`, `desired_access`,
+/// `create_disposition` and `create_action`) as they were at the open, so that
+/// each record can be read on its own. A field the sensor no longer remembers
+/// has its unknown value. A resumed file has the values of the open that
+/// resumed it.
+///
+/// `read_bytes`, `write_bytes`, `new_file_name` and `deleted` cover only the
+/// part itself. `new_file_name` and `deleted` therefore appear only in the part
+/// in which the accepting response arrived.
+///
+/// # A file whose open is unknown
+///
+/// When the sensor did not see the open or no longer remembers it, `continued`
+/// is `true`, `command` is 5 (open) whatever command was seen first,
+/// `file_name`, `path` and `service` are empty, and `status` and
+/// `create_action` are `0xffff_ffff`. Such a file is emitted only if data was
+/// read or written, or a rename or deletion was accepted.
+///
+/// # Encrypted traffic
+///
+/// In the record of encrypted traffic, `command` is `0xffff`, `status` and
+/// `create_action` are `0xffff_ffff`, `continued` is `false`, and `session_id`,
+/// `dialect` and `server_guid` are as seen. `user` and `domain` are filled as in
+/// any other record, and `encrypted` is `true`. `fid` and every other field from
+/// `dialect` to `server_guid` have their unknown value.
+///
+/// # Joining records
+///
+/// One session can use several TCP connections, and several addresses when a
+/// host has several interfaces, so ports and addresses are not part of the key.
+///
+/// A record with `continued` `true` is joined to an earlier record by the first
+/// of these rules that finds one, and is not joined if neither does:
+///
+/// 1. **The same open file.** The record belongs to the nearest earlier record,
+///    by `start_time`, with the same `server_guid`, `session_id` and `fid`,
+///    unless a session setup that created a new session (`continued` `false`,
+///    or a non-zero `previous_session_id`) with the same `server_guid` and
+///    `session_id` lies between them.
+/// 2. **A file resumed after a lost connection.** Such a file has a new
+///    `session_id`, and only the first 8 bytes of `fid` stay the same. The
+///    nearest earlier session setup of the new session with a non-zero
+///    `previous_session_id` leads to the old session. In that session, the
+///    nearest earlier record whose `fid` has the same first 8 bytes is the same
+///    file. If there is none, the search goes on to the session before it.
+///
+/// An open with `continued` `false` always starts a new file. A record whose
+/// `fid` is all 0, such as a failed open, is never joined.
+///
+/// `path` and `service` of an open file are empty when the tree connect was on
+/// another connection. The nearest earlier tree connect record with the same
+/// `server_guid`, `session_id` and `tree_id` has them.
+///
+/// When `server_guid` is unknown in either record, both addresses must match
+/// instead, in either order. This applies to every comparison above, including
+/// those with session setup and tree connect records. `session_id` and `fid`
+/// alone are not enough, because servers number independently.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Smb {
     pub orig_addr: IpAddr,
@@ -1535,23 +1618,136 @@ pub struct Smb {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time of the first command in the record, in nanoseconds.
     pub start_time: i64,
+    /// The time from the first to the last command in the record, in
+    /// nanoseconds.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
     pub orig_l2_bytes: u64,
     pub resp_l2_bytes: u64,
-    pub command: u8,
+    /// The SMB1 or SMB2 command number; `dialect` tells which.
+    ///
+    /// Unknown value: `0xffff`, when encryption hides the command.
+    pub command: u16,
+    /// The path of the share. Empty in the record of an open file when the tree
+    /// connect was on another connection.
     pub path: String,
+    /// The type of the share. An SMB2 share type is written as the SMB1 text:
+    /// `A:` for a disk, `IPC` for a pipe, `LPT1:` for a printer.
+    ///
+    /// Empty in the record of an open file when the tree connect was on another
+    /// connection.
     pub service: String,
     pub file_name: String,
     pub file_size: u64,
     pub resource_type: u16,
-    pub fid: u16,
+    /// The SMB2 file ID, as the 16 bytes in the packet.
+    ///
+    /// An SMB1 file ID takes the first 2 bytes, also as in the packet
+    /// (little-endian), and the rest are 0.
+    ///
+    /// Unknown value: all 0, also when the record is not about a file.
+    pub fid: [u8; 16],
     pub create_time: i64,
     pub access_time: i64,
     pub write_time: i64,
     pub change_time: i64,
+    /// The negotiated dialect. `0x0001` for SMB1.
+    ///
+    /// Unknown value: `0`.
+    pub dialect: u16,
+    /// The NT status of the final response to the command that started the
+    /// record (session setup, tree connect or open). An interim
+    /// `STATUS_PENDING` is skipped.
+    ///
+    /// Unknown value: `0xffff_ffff`.
+    pub status: u32,
+    /// The session ID. The UID in SMB1.
+    ///
+    /// Unknown value: `0`.
+    pub session_id: u64,
+    /// The tree connect ID. The TID in SMB1.
+    ///
+    /// Unknown value: `0`.
+    pub tree_id: u32,
+    /// The account name seen in the session setup.
+    ///
+    /// Repeated in every record of a session whose session setup was seen on
+    /// the same connection, the record of encrypted traffic included.
+    ///
+    /// Unknown value: empty.
+    pub user: String,
+    /// The account domain seen in the session setup. Repeated as `user` is.
+    ///
+    /// Unknown value: empty.
+    pub domain: String,
+    /// The access mask requested by the open.
+    ///
+    /// Unknown value: `0`.
+    pub desired_access: u32,
+    /// The create disposition requested by the open.
+    ///
+    /// Unknown value: `0`, which is also a real value (supersede).
+    pub create_disposition: u32,
+    /// The result reported by the open response: 0 superseded, 1 opened, 2
+    /// created, 3 overwritten.
+    ///
+    /// Unknown value: `0xffff_ffff`.
+    pub create_action: u32,
+    /// The bytes read from the file during this record, including data received
+    /// through a named pipe.
+    ///
+    /// Unknown value: `0`.
+    pub read_bytes: u64,
+    /// The bytes written to the file during this record, including data sent
+    /// through a named pipe and data copied into it inside the server.
+    ///
+    /// Unknown value: `0`.
+    pub write_bytes: u64,
+    /// The new name, if the server accepted a rename during this record.
+    ///
+    /// Unknown value: empty.
+    pub new_file_name: String,
+    /// Whether the server accepted a request to delete the file during this
+    /// record, including delete-on-close at the open.
+    ///
+    /// Unknown value: `false`.
+    pub deleted: bool,
+    /// Whether SMB3 encryption hides the content.
+    ///
+    /// Unknown value: `false`.
+    pub encrypted: bool,
+    /// Whether this record does not start something new. When `true`, the
+    /// record must not be counted as a newly opened file or a new logon.
+    ///
+    /// For a file, it is `true` when an earlier record covers the open, when the
+    /// server accepted an open that resumes a file after a lost connection, or
+    /// when the sensor did not see the open or no longer remembers it.
+    ///
+    /// For a session setup, it is `true` when the setup adds a connection to an
+    /// existing session, replaces a lost session, or authenticates a session
+    /// again. This is taken from its first request: the binding flag, a non-zero
+    /// previous session ID, or a session ID that is already set (authenticating
+    /// again). The second NTLM request always carries a session ID, so it does
+    /// not count.
+    ///
+    /// Unknown value: `false`.
+    pub continued: bool,
+    /// The ID of the lost session that this session setup replaces, as given in
+    /// the request. Only in session setup records.
+    ///
+    /// Unknown value: `0`.
+    pub previous_session_id: u64,
+    /// The GUID of the server from the negotiate response, as the 16 bytes in
+    /// the packet. In every record of the connection.
+    ///
+    /// It is the same on every connection to the server, but not a permanent
+    /// name of it.
+    ///
+    /// Unknown value: all 0.
+    pub server_guid: [u8; 16],
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -1560,7 +1756,7 @@ impl Display for Smb {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1578,12 +1774,29 @@ impl Display for Smb {
             sanitize_csv_field(&self.file_name),
             self.file_size,
             self.resource_type,
-            self.fid,
+            bytes_to_hex(&self.fid),
             // windows file time: since 1601-01-01 00:00 (UTC) in 100ns unit
             self.create_time,
             self.access_time,
             self.write_time,
             self.change_time,
+            self.dialect,
+            self.status,
+            self.session_id,
+            self.tree_id,
+            sanitize_csv_field(&self.user),
+            sanitize_csv_field(&self.domain),
+            self.desired_access,
+            self.create_disposition,
+            self.create_action,
+            self.read_bytes,
+            self.write_bytes,
+            sanitize_csv_field(&self.new_file_name),
+            self.deleted,
+            self.encrypted,
+            self.continued,
+            self.previous_session_id,
+            bytes_to_hex(&self.server_guid),
             self.origin,
         )
     }
@@ -2138,6 +2351,104 @@ impl ResponseRangeData for Arp {
         let arp_csv = format!("{}\t{sensor}\t{self}", convert_time_format(timestamp));
 
         bincode::serialize(&Some((timestamp, sensor, &arp_csv.as_bytes())))
+    }
+}
+
+/// A raw record for one IPv6 neighbor discovery packet, which is what [`Arp`] is
+/// for IPv4.
+///
+/// `None`, an empty list, or 0 in `flags` means that the packet does not carry
+/// the value or that the value does not apply to its type. The other fields are
+/// always known.
+///
+/// The producer supplies the values; this crate neither computes nor validates
+/// them.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Ndp {
+    /// The packet sender address.
+    pub orig_addr: IpAddr,
+    /// The packet receiver address, preserving multicast destinations.
+    pub resp_addr: IpAddr,
+    /// The packet time in nanoseconds, equal to the storage-key timestamp.
+    pub start_time: i64,
+    /// The Ethernet source MAC, or `None` without an Ethernet header.
+    pub eth_src_mac: Option<[u8; 6]>,
+    /// The Ethernet destination MAC, or `None` without an Ethernet header.
+    pub eth_dst_mac: Option<[u8; 6]>,
+    /// The `ICMPv6` type: 133 router solicitation (RS), 134 router advertisement
+    /// (RA), 135 neighbor solicitation (NS), 136 neighbor advertisement (NA),
+    /// 137 redirect.
+    pub icmp_type: u8,
+    /// The `ICMPv6` code.
+    pub icmp_code: u8,
+    /// The hop limit of the IPv6 header. Any value but 255 means the packet was
+    /// forged from outside the link.
+    pub hop_limit: u8,
+    /// The target address of an NS, NA or redirect, or `None` for other types.
+    pub target_addr: Option<Ipv6Addr>,
+    /// The address in the source or target link-layer address option, or `None`
+    /// when absent.
+    pub link_addr: Option<[u8; 6]>,
+    /// The flags byte as in the packet: R, S and O of an NA, M and O of an RA.
+    /// 0 for other types.
+    pub flags: u8,
+    /// The router lifetime of an RA in seconds, or `None` for other types.
+    pub router_lifetime: Option<u16>,
+    /// The prefix information options of an RA, empty when there are none.
+    pub prefixes: Vec<NdpPrefix>,
+    /// The recursive DNS servers (RDNSS) of an RA, empty when there are none.
+    pub dns_servers: Vec<Ipv6Addr>,
+    /// The MTU option of an RA, or `None` when absent.
+    pub mtu: Option<u32>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
+}
+
+/// A prefix information option of a router advertisement.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct NdpPrefix {
+    /// The IPv6 prefix.
+    pub prefix: Ipv6Addr,
+    /// The prefix length in bits.
+    pub length: u8,
+    /// The flags byte as in the packet.
+    pub flags: u8,
+    /// The valid lifetime in seconds.
+    pub valid_lifetime: u32,
+    /// The preferred lifetime in seconds.
+    pub preferred_lifetime: u32,
+}
+
+impl Display for Ndp {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            self.orig_addr,
+            self.resp_addr,
+            convert_time_format(self.start_time),
+            display_mac(self.eth_src_mac.as_ref()),
+            display_mac(self.eth_dst_mac.as_ref()),
+            self.icmp_type,
+            self.icmp_code,
+            self.hop_limit,
+            to_string_or_empty(self.target_addr),
+            display_mac(self.link_addr.as_ref()),
+            self.flags,
+            to_string_or_empty(self.router_lifetime),
+            display_json_list(&self.prefixes)?,
+            vec_to_string_or_default(&self.dns_servers),
+            to_string_or_empty(self.mtu),
+            self.origin,
+        )
+    }
+}
+
+impl ResponseRangeData for Ndp {
+    fn response_data(&self, timestamp: i64, sensor: &str) -> Result<Vec<u8>, bincode::Error> {
+        let ndp_csv = format!("{}\t{sensor}\t{self}", convert_time_format(timestamp));
+
+        bincode::serialize(&Some((timestamp, sensor, &ndp_csv.as_bytes())))
     }
 }
 
@@ -2756,6 +3067,15 @@ mod tests {
     const JA4: &str = "t13d1516h2_8daaf6152771_02713d6af862";
     const SHA256_A: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     const SHA256_B: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    const SMB2_FID: [u8; 16] = [
+        0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32,
+        0x10,
+    ];
+    const SERVER_GUID: [u8; 16] = [
+        0x0a, 0xbc, 0xde, 0xf0, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x12, 0x34, 0x56,
+        0x78,
+    ];
 
     fn decode_response_data<T>(value: &T, timestamp: i64, sensor: &str) -> (i64, String, String)
     where
@@ -3376,11 +3696,56 @@ mod tests {
                 file_name: "file.txt".to_string(),
                 file_size: 2_048,
                 resource_type: 1,
-                fid: 2,
+                fid: smb1_fid(0x1234),
                 create_time: 1_700_000_000,
                 access_time: 1_700_000_100,
                 write_time: 1_700_000_200,
                 change_time: 1_700_000_300,
+                dialect: 0x0311,
+                status: 0,
+                session_id: 0x0000_1c00_0000_0061,
+                tree_id: 5,
+                user: "alice".to_string(),
+                domain: "EXAMPLE".to_string(),
+                desired_access: 0x0012_019f,
+                create_disposition: 3,
+                create_action: 2,
+                read_bytes: 4_096,
+                write_bytes: 8_192,
+                new_file_name: "renamed.txt".to_string(),
+                deleted: true,
+                encrypted: false,
+                continued: true,
+                previous_session_id: 0x0000_1c00_0000_0059,
+                server_guid: SERVER_GUID,
+                origin: origin(),
+            }
+        }
+
+        /// An SMB1 file ID, which takes the first 2 bytes in little-endian.
+        pub(super) fn smb1_fid(id: u16) -> [u8; 16] {
+            let mut fid = [0; 16];
+            fid[..2].copy_from_slice(&id.to_le_bytes());
+            fid
+        }
+
+        pub(super) fn ndp() -> Ndp {
+            Ndp {
+                orig_addr: "fe80::1".parse().unwrap(),
+                resp_addr: "ff02::1".parse().unwrap(),
+                start_time: 19_000,
+                eth_src_mac: Some([0x00, 0x0a, 0xbc, 0xde, 0xf0, 0x12]),
+                eth_dst_mac: Some([0x33, 0x33, 0, 0, 0, 1]),
+                icmp_type: 134,
+                icmp_code: 0,
+                hop_limit: 255,
+                target_addr: None,
+                link_addr: Some([0x00, 0x0a, 0xbc, 0xde, 0xf0, 0x12]),
+                flags: 0xc0,
+                router_lifetime: Some(1_800),
+                prefixes: vec![],
+                dns_servers: vec![],
+                mtu: Some(1_500),
                 origin: origin(),
             }
         }
@@ -3630,13 +3995,14 @@ mod tests {
             fixtures::mqtt() => 17,
             fixtures::ldap() => 19,
             fixtures::tls() => 33,
-            fixtures::smb() => 22,
+            fixtures::smb() => 39,
             fixtures::nfs() => 13,
             fixtures::bootp() => 22,
             fixtures::dhcp(vec![]) => 42,
             fixtures::radius() => 36,
             fixtures::icmp() => 15,
             arp_fixture() => 9,
+            fixtures::ndp() => 15,
             fixtures::tcp_syn() => 14,
             fixtures::mdns() => 13,
             fixtures::llmnr() => 13,
@@ -3819,6 +4185,110 @@ mod tests {
         };
         assert_ne!(unreachable.community_id(0), reversed.community_id(0));
         assert_ne!(unreachable.community_id(0), other_code.community_id(0));
+    }
+
+    /// Returns the Community ID of an `Ndp` record, which must equal that of the
+    /// `Icmp` record of the same packet.
+    fn ndp_community_id(
+        [orig_addr, resp_addr]: [&str; 2],
+        icmp_type: u8,
+        icmp_code: u8,
+        seed: u16,
+    ) -> String {
+        let ndp = Ndp {
+            orig_addr: orig_addr.parse().unwrap(),
+            resp_addr: resp_addr.parse().unwrap(),
+            icmp_type,
+            icmp_code,
+            ..fixtures::ndp()
+        };
+        let icmp = Icmp {
+            orig_addr: ndp.orig_addr,
+            resp_addr: ndp.resp_addr,
+            proto: 58,
+            icmp_type,
+            icmp_code,
+            ..fixtures::icmp()
+        };
+        let id = ndp.community_id(seed);
+        assert_eq!(id, icmp.community_id(seed));
+        id.unwrap()
+    }
+
+    #[test]
+    fn test_community_id_of_ndp_pairs() {
+        // Reference values of the specification, for seeds 0 and 1.
+        let cases = [
+            (
+                ["fe80::200:86ff:fe05:80da", "ff02::2"],
+                (133, 134),
+                [
+                    "1:hO+sN4H+MG5MY/8hIrXPqc4ZQz0=",
+                    "1:L7Ka0ZMYu+J3bL4ulW2PrqyXNo8=",
+                ],
+            ),
+            (
+                ["ff02::1", "fe80::260:97ff:fe07:69ea"],
+                (133, 134),
+                [
+                    "1:pkvHqCL88/tg1k4cPigmZXUtL00=",
+                    "1:K/ee5UCqAMAQXDorP5nSa2CGLjc=",
+                ],
+            ),
+            (
+                ["fe80::200:86ff:fe05:80da", "fe80::260:97ff:fe07:69ea"],
+                (135, 136),
+                [
+                    "1:dGHyGvjMfljg6Bppwm3bg0LO8TY=",
+                    "1:kHa1FhMYIT6Ym2Vm2AOtoOARDzY=",
+                ],
+            ),
+            (
+                ["fe80::260:97ff:fe07:69ea", "fe80::200:86ff:fe05:80da"],
+                (135, 136),
+                [
+                    "1:zavyT/cezQr1fmImYCwYnMXbgck=",
+                    "1:2hSqmsDZ2kdcY9kbiUzOEBic0iM=",
+                ],
+            ),
+        ];
+        for ([asker, answerer], (solicitation, advertisement), ids) in cases {
+            for (seed, id) in (0..).zip(ids) {
+                assert_eq!(
+                    ndp_community_id([asker, answerer], solicitation, 0, seed),
+                    id
+                );
+                assert_eq!(
+                    ndp_community_id([answerer, asker], advertisement, 0, seed),
+                    id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_community_id_of_ndp_redirect_keeps_direction() {
+        let (router, host) = ("fe80::260:97ff:fe07:69ea", "fe80::200:86ff:fe05:80da");
+        for (addrs, ids) in [
+            (
+                [router, host],
+                [
+                    "1:uu9wmFCkltmZ83FNrS8Nl6c7s4M=",
+                    "1:vliVAkppMcwQWaKbVH9XVk5UTTY=",
+                ],
+            ),
+            (
+                [host, router],
+                [
+                    "1:KAwF9EkljGcWl9SKSjiiJXYlGE4=",
+                    "1:SxUvkwm5gFrRIORU1rkkGPihjHM=",
+                ],
+            ),
+        ] {
+            for (seed, id) in (0..).zip(ids) {
+                assert_eq!(ndp_community_id(addrs, 137, 0, seed), id);
+            }
+        }
     }
 
     #[test]
@@ -4975,7 +5445,7 @@ mod tests {
         let smb = fixtures::smb();
 
         let fields = response_fields(&smb, 10_000, "smb-sensor");
-        assert_eq!(fields.len(), 27);
+        assert_eq!(fields.len(), 44);
         assert_field_values(
             &fields,
             &[
@@ -4984,8 +5454,11 @@ mod tests {
                 (14, r"\\server\share"),
                 (15, "SMB"),
                 (16, "file.txt"),
+                (19, "34120000000000000000000000000000"),
                 (21, "1700000100"),
                 (23, "1700000300"),
+                (24, "785"),
+                (40, "0abcdef0123456789abcdef012345678"),
             ],
         );
     }
@@ -4996,12 +5469,174 @@ mod tests {
             path: String::new(),
             service: String::new(),
             file_name: String::new(),
+            user: String::new(),
+            domain: String::new(),
+            new_file_name: String::new(),
             ..fixtures::smb()
         };
 
         let fields = display_fields(&smb);
-        assert_eq!(fields.len(), 25);
-        assert_field_values(&fields, &[(12, "-"), (13, "-"), (14, "-")]);
+        assert_eq!(fields.len(), 42);
+        assert_placeholder_fields(&fields, &[12, 13, 14, 26, 27, 33]);
+    }
+
+    /// An `Smb` whose fields between `change_time` and `origin` are all unknown.
+    fn smb_with_unknown_new_fields() -> Smb {
+        Smb {
+            dialect: 0,
+            status: u32::MAX,
+            session_id: 0,
+            tree_id: 0,
+            user: String::new(),
+            domain: String::new(),
+            desired_access: 0,
+            create_disposition: 0,
+            create_action: u32::MAX,
+            read_bytes: 0,
+            write_bytes: 0,
+            new_file_name: String::new(),
+            deleted: false,
+            encrypted: false,
+            continued: false,
+            previous_session_id: 0,
+            server_guid: [0; 16],
+            ..fixtures::smb()
+        }
+    }
+
+    #[test]
+    fn test_smb_command_and_fid() {
+        let fids = [
+            (
+                fixtures::smb1_fid(0x1234),
+                "34120000000000000000000000000000",
+            ),
+            (SMB2_FID, "0123456789abcdeffedcba9876543210"),
+            ([0; 16], "00000000000000000000000000000000"),
+        ];
+        for (fid, fid_column) in fids {
+            for (command, command_column) in [(5, "5"), (0x00a2, "162"), (u16::MAX, "65535")] {
+                let smb = Smb {
+                    command,
+                    fid,
+                    ..fixtures::smb()
+                };
+                let existing = format!(
+                    "192.0.2.30\t445\t192.0.2.31\t445\t6\t1970-01-01T00:00:00.00001+00:00\t65\t\
+                     15\t16\t1500\t1600\t{command_column}\t\\\\server\\share\tSMB\tfile.txt\t2048\t\
+                     1\t{fid_column}\t1700000000\t1700000100\t1700000200\t1700000300"
+                );
+                // Literals pin the types and the order of all fields but the
+                // unchanged ones before `command`, which the text covers.
+                let fields = bincode::serialize(&(
+                    command,
+                    r"\\server\share",
+                    "SMB",
+                    "file.txt",
+                    2_048_u64,
+                    1_u16,
+                    fid,
+                    [
+                        1_700_000_000_i64,
+                        1_700_000_100,
+                        1_700_000_200,
+                        1_700_000_300,
+                    ],
+                    smb_new_fields(),
+                ))
+                .unwrap();
+                assert_new_fields(&smb, &fields, &existing, &SMB_NEW_COLUMNS);
+            }
+        }
+    }
+
+    const SMB_NEW_COLUMNS: [&str; 17] = [
+        "785",
+        "0",
+        "30786325577825",
+        "5",
+        "alice",
+        "EXAMPLE",
+        "1180063",
+        "3",
+        "2",
+        "4096",
+        "8192",
+        "renamed.txt",
+        "true",
+        "false",
+        "true",
+        "30786325577817",
+        "0abcdef0123456789abcdef012345678",
+    ];
+
+    /// The values `fixtures::smb` has between `change_time` and `origin`, in the
+    /// order and with the types of the wire format.
+    fn smb_new_fields() -> impl Serialize {
+        (
+            (0x0311_u16, 0_u32, 0x0000_1c00_0000_0061_u64, 5_u32),
+            ("alice", "EXAMPLE"),
+            (0x0012_019f_u32, 3_u32, 2_u32),
+            (4_096_u64, 8_192_u64, "renamed.txt"),
+            (true, false, true),
+            (0x0000_1c00_0000_0059_u64, SERVER_GUID),
+        )
+    }
+
+    #[test]
+    fn test_smb_new_fields() {
+        let existing = "192.0.2.30\t445\t192.0.2.31\t445\t6\t1970-01-01T00:00:00.00001+00:00\t65\t\
+            15\t16\t1500\t1600\t3\t\\\\server\\share\tSMB\tfile.txt\t2048\t1\t\
+            34120000000000000000000000000000\t1700000000\t1700000100\t1700000200\t1700000300";
+        let new_fields = bincode::serialize(&smb_new_fields()).unwrap();
+        assert_new_fields(&fixtures::smb(), &new_fields, existing, &SMB_NEW_COLUMNS);
+
+        // All flags unset, then each flag set alone, so that no two can be swapped.
+        for flags in [
+            [false, false, false],
+            [true, false, false],
+            [false, true, false],
+            [false, false, true],
+        ] {
+            let [deleted, encrypted, continued] = flags;
+            let smb = Smb {
+                deleted,
+                encrypted,
+                continued,
+                ..smb_with_unknown_new_fields()
+            };
+            let new_fields = bincode::serialize(&(
+                (0_u16, u32::MAX, 0_u64, 0_u32),
+                ("", ""),
+                (0_u32, 0_u32, u32::MAX),
+                (0_u64, 0_u64, ""),
+                flags,
+                (0_u64, [0_u8; 16]),
+            ))
+            .unwrap();
+            let [deleted, encrypted, continued] =
+                flags.map(|flag| if flag { "true" } else { "false" });
+            let columns = [
+                "0",
+                "4294967295",
+                "0",
+                "0",
+                "-",
+                "-",
+                "0",
+                "0",
+                "4294967295",
+                "0",
+                "0",
+                "-",
+                deleted,
+                encrypted,
+                continued,
+                "0",
+                "00000000000000000000000000000000",
+            ];
+            assert_new_fields(&smb, &new_fields, existing, &columns);
+        }
     }
 
     #[test]
