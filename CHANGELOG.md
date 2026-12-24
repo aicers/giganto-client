@@ -4,6 +4,14 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.39.0](https://github.com/aicers/giganto-client/compare/0.38.0...0.39.0) - 2026-12-24
+
+### Added
+
+- [**breaking**] widen SMB records to describe open files and add IPv6 neighbor discovery records ([#385](https://github.com/aicers/giganto-client/pull/385))
+- [**breaking**] add missed bytes, JA4, file hashes and other protocol metadata to network records ([#384](https://github.com/aicers/giganto-client/pull/384))
+- [**breaking**] add capture origin, channel statistics and Community ID to network records ([#382](https://github.com/aicers/giganto-client/pull/382))
+
 ## [0.38.0](https://github.com/aicers/giganto-client/compare/0.37.0...0.38.0) - 2026-12-17
 
 ### Added
