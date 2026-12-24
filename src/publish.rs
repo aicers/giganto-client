@@ -83,6 +83,17 @@ pub struct PcapFilter {
     pub origin: Option<CaptureOrigin>,
 }
 
+/// The parts of a time series generator stream start message, as returned by
+/// [`receive_time_series_generator_stream_start_message`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TimeSeriesGeneratorStreamStart {
+    /// The id of the policy the stream was requested for.
+    pub policy_id: u32,
+    /// The number the requester chose to tell apart the requests of one
+    /// policy.
+    pub order: u32,
+}
+
 /// One data frame of a time series generator stream, as returned by
 /// [`receive_time_series_generator_data`].
 ///
@@ -281,21 +292,48 @@ pub async fn receive_semi_supervised_stream_start_message(
 
 /// Receives the time series generator stream start message sent from giganto's publish module.
 ///
+/// The message is the text of the request's
+/// [`id`](stream::RequestTimeSeriesGeneratorStream::id), which giganto returns
+/// verbatim. It has the form `<policy id>/<order>`, for example `7/0`: two
+/// `u32` numbers, each written in decimal digits only, separated by one `/`. A
+/// requester must send an `id` of this form to be able to read the start
+/// message; any other text, including a policy id alone, is refused.
+///
+/// The streams of one policy may start in any order. The returned
+/// [`order`](TimeSeriesGeneratorStreamStart::order) tells which of the
+/// policy's requests this stream answers.
+///
 /// # Errors
 ///
+/// * `PublishError::ConnectionClosed`: if the stream ended before the whole
+///   message was read
 /// * `PublishError::ReadError`: if the time-series-generator's stream start data could not be read
-/// * `PublishError::InvalidMessageData`: if the time-series-generator's stream start data could not
-///   be converted to valid data
+/// * `PublishError::MessageTooLarge`: if the message length does not fit in
+///   memory
+/// * `PublishError::InvalidMessageData`: if the time-series-generator's stream start data is not
+///   valid UTF-8 or not of the form `<policy id>/<order>`
 pub async fn receive_time_series_generator_stream_start_message(
     recv: &mut RecvStream,
-) -> Result<u32, PublishError> {
+) -> Result<TimeSeriesGeneratorStreamStart, PublishError> {
     let mut buf = Vec::new();
     recv_raw(recv, &mut buf).await?;
-    let start_msg = String::from_utf8(buf)
-        .map_err(|_| PublishError::InvalidMessageData)?
-        .parse::<u32>()
-        .map_err(|_| PublishError::InvalidMessageData)?;
-    Ok(start_msg)
+    let text = str::from_utf8(&buf).map_err(|_| PublishError::InvalidMessageData)?;
+    let (policy_id, order) = text
+        .split_once('/')
+        .ok_or(PublishError::InvalidMessageData)?;
+    Ok(TimeSeriesGeneratorStreamStart {
+        policy_id: parse_decimal_u32(policy_id)?,
+        order: parse_decimal_u32(order)?,
+    })
+}
+
+/// Parses a `u32` written in decimal digits only.
+fn parse_decimal_u32(text: &str) -> Result<u32, PublishError> {
+    // `u32::from_str` also accepts a leading `+`.
+    if !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(PublishError::InvalidMessageData);
+    }
+    text.parse().map_err(|_| PublishError::InvalidMessageData)
 }
 
 /// Receives one data frame of a time series generator stream.
@@ -736,7 +774,7 @@ mod tests {
         // send/recv time series generator stream request
         let time_series_generator_req = RequestTimeSeriesGeneratorStream {
             start: 0,
-            id: "1".to_string(),
+            id: "7/0".to_string(),
             src_ip: Some("192.168.4.76".parse::<IpAddr>().unwrap()),
             dst_ip: Some("31.3.245.133".parse::<IpAddr>().unwrap()),
             sensor: Some("world".to_string()),
@@ -783,21 +821,31 @@ mod tests {
         .unwrap();
         assert_eq!(req_record, super::stream::RequestStreamRecord::Conn);
 
-        // recv time series generator stream start message
-        wait(
-            "frame::send_raw",
-            frame::send_raw(&mut channel.server.send, "1".to_string().as_bytes()),
-        )
-        .await
-        .unwrap();
+        // recv time series generator stream start messages
+        for (text, policy_id, order) in [
+            ("7/0", 7, 0),
+            ("7/2", 7, 2),
+            ("4294967295/4294967295", u32::MAX, u32::MAX),
+        ] {
+            wait(
+                "frame::send_raw",
+                frame::send_raw(&mut channel.server.send, text.as_bytes()),
+            )
+            .await
+            .unwrap();
 
-        let policy_id = wait(
-            "super::receive_time_series_generator_stream_start_message",
-            super::receive_time_series_generator_stream_start_message(&mut channel.client.recv),
-        )
-        .await
-        .unwrap();
-        assert_eq!(policy_id, "1".parse::<u32>().unwrap());
+            let start = wait(
+                "super::receive_time_series_generator_stream_start_message",
+                super::receive_time_series_generator_stream_start_message(&mut channel.client.recv),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                start,
+                super::TimeSeriesGeneratorStreamStart { policy_id, order },
+                "{text}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -924,19 +972,25 @@ mod tests {
 
         wait(
             "frame::send_raw",
-            frame::send_raw(&mut channel.server.send, b"1"),
+            frame::send_raw(&mut channel.server.send, b"7/2"),
         )
         .await
         .unwrap();
         send_generator_replay_end(&mut channel.server.send, 3333).await;
 
-        let policy_id = wait(
+        let start = wait(
             "super::receive_time_series_generator_stream_start_message",
             super::receive_time_series_generator_stream_start_message(&mut channel.client.recv),
         )
         .await
         .unwrap();
-        assert_eq!(policy_id, 1);
+        assert_eq!(
+            start,
+            super::TimeSeriesGeneratorStreamStart {
+                policy_id: 7,
+                order: 2,
+            }
+        );
         assert_eq!(
             recv_generator_data(&mut channel.client.recv).await,
             super::TimeSeriesGeneratorData::ReplayEnd { timestamp: 3333 }
@@ -1645,34 +1699,43 @@ mod tests {
     async fn test_receive_time_series_generator_stream_start_message_invalid_data() {
         let mut channel = channel().await;
 
-        // Send non-numeric string
-        wait(
-            "frame::send_raw",
-            frame::send_raw(&mut channel.server.send, b"not a number"),
-        )
-        .await
-        .unwrap();
+        let refused: [&[u8]; 16] = [
+            b"",
+            b"7",
+            b"/",
+            b"7/",
+            b"/2",
+            b"7/x",
+            b"x/2",
+            b"7/2/1",
+            b"7/2/",
+            b"7//2",
+            b"4294967296/2",
+            b"7/4294967296",
+            b"+7/2",
+            b"7/+2",
+            b"7/ 2",
+            &[b'7', b'/', 0xFF],
+        ];
+        for message in refused {
+            wait(
+                "frame::send_raw",
+                frame::send_raw(&mut channel.server.send, message),
+            )
+            .await
+            .unwrap();
 
-        let res = wait(
-            "super::receive_time_series_generator_stream_start_message",
-            super::receive_time_series_generator_stream_start_message(&mut channel.client.recv),
-        )
-        .await;
-        assert!(matches!(res, Err(PublishError::InvalidMessageData)));
-
-        // Send invalid UTF-8
-        wait(
-            "frame::send_raw",
-            frame::send_raw(&mut channel.server.send, &[0xFF, 0xFE, 0xFD]),
-        )
-        .await
-        .unwrap();
-        let res = wait(
-            "super::receive_time_series_generator_stream_start_message",
-            super::receive_time_series_generator_stream_start_message(&mut channel.client.recv),
-        )
-        .await;
-        assert!(matches!(res, Err(PublishError::InvalidMessageData)));
+            let res = wait(
+                "super::receive_time_series_generator_stream_start_message",
+                super::receive_time_series_generator_stream_start_message(&mut channel.client.recv),
+            )
+            .await;
+            assert!(
+                matches!(res, Err(PublishError::InvalidMessageData)),
+                "{:?}: {res:?}",
+                String::from_utf8_lossy(message)
+            );
+        }
     }
 
     #[tokio::test]
@@ -1979,7 +2042,7 @@ mod tests {
         .unwrap();
         wait(
             "channel.server.send.write_all",
-            channel.server.send.write_all(b"12"),
+            channel.server.send.write_all(b"7/"),
         )
         .await
         .unwrap();
