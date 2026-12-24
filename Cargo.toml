@@ -8,6 +8,8 @@ publish = false
 
 [dependencies]
 anyhow = "1.0"
+# Community ID v1 is the Base64 form of a SHA-1 digest.
+base64 = "0.22"
 bincode = "1"
 jiff = "1"
 num_enum = "0.7"
@@ -16,6 +18,8 @@ semver = "1"
 serde = { version = "1", features = ["derive"] }
 # Host state row JSON needs escaping and exact i64 values in field order.
 serde_json = "1"
+# Community ID v1 is defined over SHA-1.
+sha1 = "0.11"
 strum = "0.27"
 strum_macros = "0.27"
 thiserror = "2"

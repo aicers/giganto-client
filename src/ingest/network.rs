@@ -1,3 +1,5 @@
+mod community_id;
+
 use std::{
     fmt::{Display, Formatter},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
@@ -7,13 +9,51 @@ use anyhow::Result;
 use num_enum::FromPrimitive;
 use serde::{Deserialize, Serialize};
 
+pub use self::community_id::{CommunityId, community_id};
 use crate::{
     ingest::{
-        bytes_to_hex, bytes_to_hex_or_default, convert_time_format, sanitize_csv_field,
-        to_string_or_empty, vec_to_string_or_default,
+        bytes_to_hex, bytes_to_hex_or_default, convert_time_format, display_json_list,
+        sanitize_csv_field, to_string_or_empty, vec_to_string_or_default,
     },
     publish::range::ResponseRangeData,
 };
+
+/// The point on a sensor where traffic was captured, and its original VLAN.
+///
+/// The sensor, `input_port` and `channel_vlan` together identify a capture
+/// channel. The sensor name is part of the storage key and is not repeated
+/// here. When the packets of one session carry different tags, the values are
+/// those of the first packet.
+///
+/// The producer supplies the values; this crate neither computes nor validates
+/// them.
+#[derive(Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
+pub struct CaptureOrigin {
+    /// The device name of the sensor's input port, e.g. `0000:3b:00.0`. Empty
+    /// when there is none, as for imported data.
+    pub input_port: String,
+    /// The ID of the outermost VLAN tag when the sensor reads that tag as a
+    /// channel tag. `None` when it does not, or when there is no tag.
+    pub channel_vlan: Option<u16>,
+    /// The VLAN ID of the original network. `None` when untagged. A priority
+    /// tag (ID 0) counts as untagged.
+    pub vlan: Option<u16>,
+}
+
+/// Writes the three tab-separated columns that end every network record's text
+/// form: `input_port`, `channel_vlan` and `vlan`.
+impl Display for CaptureOrigin {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}\t{}\t{}",
+            sanitize_csv_field(&self.input_port),
+            to_string_or_empty(self.channel_vlan),
+            to_string_or_empty(self.vlan),
+        )
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Conn {
     pub orig_addr: IpAddr,
@@ -31,13 +71,15 @@ pub struct Conn {
     pub resp_pkts: u64,
     pub orig_l2_bytes: u64,
     pub resp_l2_bytes: u64,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for Conn {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -52,7 +94,8 @@ impl Display for Conn {
             self.orig_pkts,
             self.resp_pkts,
             self.orig_l2_bytes,
-            self.resp_l2_bytes
+            self.resp_l2_bytes,
+            self.origin,
         )
     }
 }
@@ -254,6 +297,8 @@ pub struct Dns {
     /// EDNS from the response, or from the query when there is no response.
     /// A response without OPT yields `None`, even if the query carried OPT.
     pub edns: Option<DnsEdns>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Dns {
@@ -388,7 +433,7 @@ impl Display for Dns {
         };
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -416,6 +461,7 @@ impl Display for Dns {
             display_dns_records(&self.authorities)?,
             display_dns_records(&self.additionals)?,
             edns,
+            self.origin,
         )
     }
 }
@@ -453,13 +499,15 @@ pub struct MalformedDns {
     pub resp_bytes: u64,
     pub query_body: Vec<Vec<u8>>,
     pub resp_body: Vec<Vec<u8>>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for MalformedDns {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -483,6 +531,7 @@ impl Display for MalformedDns {
             self.resp_bytes,
             format_args!("{:x?}", self.query_body),
             format_args!("{:x?}", self.resp_body),
+            self.origin,
         )
     }
 }
@@ -571,13 +620,15 @@ pub struct Http {
     ///
     /// Unknown value: empty.
     pub pragma: String,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for Http {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -615,6 +666,7 @@ impl Display for Http {
             sanitize_csv_field(&self.accept_encoding),
             sanitize_csv_field(&self.accept_language),
             sanitize_csv_field(&self.pragma),
+            self.origin,
         )
     }
 }
@@ -641,13 +693,15 @@ pub struct Rdp {
     pub orig_l2_bytes: u64,
     pub resp_l2_bytes: u64,
     pub cookie: String,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for Rdp {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -659,7 +713,8 @@ impl Display for Rdp {
             self.resp_pkts,
             self.orig_l2_bytes,
             self.resp_l2_bytes,
-            sanitize_csv_field(&self.cookie)
+            sanitize_csv_field(&self.cookie),
+            self.origin,
         )
     }
 }
@@ -692,13 +747,15 @@ pub struct Smtp {
     pub subject: String,
     pub agent: String,
     pub state: String,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for Smtp {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -717,6 +774,7 @@ impl Display for Smtp {
             sanitize_csv_field(&self.subject),
             sanitize_csv_field(&self.agent),
             sanitize_csv_field(&self.state),
+            self.origin,
         )
     }
 }
@@ -747,13 +805,15 @@ pub struct Ntlm {
     pub hostname: String,
     pub domainname: String,
     pub success: String,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for Ntlm {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -770,6 +830,7 @@ impl Display for Ntlm {
             sanitize_csv_field(&self.hostname),
             sanitize_csv_field(&self.domainname),
             sanitize_csv_field(&self.success),
+            self.origin,
         )
     }
 }
@@ -845,13 +906,15 @@ pub struct Kerberos {
     ///
     /// Unknown value: `None`.
     pub ticket_etype: Option<i32>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for Kerberos {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -877,6 +940,7 @@ impl Display for Kerberos {
             vec_to_string_or_default(&self.req_etypes),
             to_string_or_empty(self.enc_part_etype),
             to_string_or_empty(self.ticket_etype),
+            self.origin,
         )
     }
 }
@@ -915,13 +979,15 @@ pub struct Ssh {
     pub hassh_server: String,
     pub client_shka: String,
     pub server_shka: String,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for Ssh {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -946,6 +1012,7 @@ impl Display for Ssh {
             sanitize_csv_field(&self.hassh_server),
             sanitize_csv_field(&self.client_shka),
             sanitize_csv_field(&self.server_shka),
+            self.origin,
         )
     }
 }
@@ -973,6 +1040,8 @@ pub struct DceRpc {
     pub resp_l2_bytes: u64,
     pub context: Vec<DceRpcContext>,
     pub request: Vec<String>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -992,7 +1061,7 @@ impl Display for DceRpc {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1006,6 +1075,7 @@ impl Display for DceRpc {
             self.resp_l2_bytes,
             vec_to_string_or_default(&self.context),
             vec_to_string_or_default(&self.request),
+            self.origin,
         )
     }
 }
@@ -1052,6 +1122,8 @@ pub struct Ftp {
     pub user: String,
     pub password: String,
     pub commands: Vec<FtpCommand>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1072,7 +1144,7 @@ impl Display for Ftp {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1087,6 +1159,7 @@ impl Display for Ftp {
             sanitize_csv_field(&self.user),
             sanitize_csv_field(&self.password),
             vec_to_string_or_default(&self.commands),
+            self.origin,
         )
     }
 }
@@ -1137,13 +1210,15 @@ pub struct Mqtt {
     pub connack_reason: u8,
     pub subscribe: Vec<String>,
     pub suback_reason: Vec<u8>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for Mqtt {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1161,6 +1236,7 @@ impl Display for Mqtt {
             self.connack_reason,
             vec_to_string_or_default(&self.subscribe),
             vec_to_string_or_default(&self.suback_reason),
+            self.origin,
         )
     }
 }
@@ -1193,13 +1269,15 @@ pub struct Ldap {
     pub diagnostic_message: Vec<String>,
     pub object: Vec<String>,
     pub argument: Vec<String>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for Ldap {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1218,6 +1296,7 @@ impl Display for Ldap {
             vec_to_string_or_default(&self.diagnostic_message),
             vec_to_string_or_default(&self.object),
             vec_to_string_or_default(&self.argument),
+            self.origin,
         )
     }
 }
@@ -1264,13 +1343,15 @@ pub struct Tls {
     pub issuer_org_unit_name: String,
     pub issuer_common_name: String,
     pub last_alert: u8,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for Tls {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1303,6 +1384,7 @@ impl Display for Tls {
             sanitize_csv_field(&self.issuer_org_unit_name),
             sanitize_csv_field(&self.issuer_common_name),
             self.last_alert,
+            self.origin,
         )
     }
 }
@@ -1339,13 +1421,15 @@ pub struct Smb {
     pub access_time: i64,
     pub write_time: i64,
     pub change_time: i64,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for Smb {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1369,6 +1453,7 @@ impl Display for Smb {
             self.access_time,
             self.write_time,
             self.change_time,
+            self.origin,
         )
     }
 }
@@ -1396,13 +1481,15 @@ pub struct Nfs {
     pub resp_l2_bytes: u64,
     pub read_files: Vec<String>,
     pub write_files: Vec<String>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for Nfs {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1416,6 +1503,7 @@ impl Display for Nfs {
             self.resp_l2_bytes,
             vec_to_string_or_default(&self.read_files),
             vec_to_string_or_default(&self.write_files),
+            self.origin,
         )
     }
 }
@@ -1452,13 +1540,15 @@ pub struct Bootp {
     pub chaddr: Vec<u8>,
     pub sname: String,
     pub file: String,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for Bootp {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1481,6 +1571,7 @@ impl Display for Bootp {
             vec_to_string_or_default(&self.chaddr),
             sanitize_csv_field(&self.sname),
             sanitize_csv_field(&self.file),
+            self.origin,
         )
     }
 }
@@ -1602,13 +1693,15 @@ pub struct Dhcp {
     ///
     /// Unknown value: `None`.
     pub ip_ttl: Option<u8>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for Dhcp {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1649,6 +1742,7 @@ impl Display for Dhcp {
             sanitize_csv_field(&self.sname),
             sanitize_csv_field(&self.file),
             to_string_or_empty(self.ip_ttl),
+            self.origin,
         )
     }
 }
@@ -1712,6 +1806,8 @@ pub struct Radius {
     ///
     /// Unknown value: empty bytes.
     pub acct_session_id: Vec<u8>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -1731,13 +1827,15 @@ pub struct Icmp {
     pub seq_num: u16,
     pub data_len: u16,
     pub payload: Vec<u8>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for Radius {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1769,6 +1867,7 @@ impl Display for Radius {
             vec_to_string_or_default(&self.called_station_id),
             vec_to_string_or_default(&self.nas_port_id),
             vec_to_string_or_default(&self.acct_session_id),
+            self.origin,
         )
     }
 }
@@ -1785,7 +1884,7 @@ impl Display for Icmp {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.resp_addr,
             self.proto,
@@ -1801,6 +1900,7 @@ impl Display for Icmp {
             self.seq_num,
             self.data_len,
             format_args!("{:x?}", self.payload),
+            self.origin,
         )
     }
 }
@@ -1830,8 +1930,6 @@ pub struct Arp {
     pub target_mac: [u8; 6],
     /// Target protocol address (TPA).
     pub target_ip: IpAddr,
-    /// Outermost 802.1Q VLAN ID, or `None` for an untagged frame.
-    pub vlan: Option<u16>,
     /// Enclosing Ethernet source MAC (inner source for DCE), or `None` without Ethernet.
     pub eth_src_mac: Option<[u8; 6]>,
     /// Enclosing Ethernet destination MAC (inner destination for DCE), or `None` without Ethernet.
@@ -1840,6 +1938,8 @@ pub struct Arp {
     ///
     /// Stored as supplied, without computation or validation by this crate.
     pub gratuitous: bool,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 impl Display for Arp {
@@ -1853,11 +1953,10 @@ impl Display for Arp {
             self.sender_ip,
             display_mac(Some(&self.target_mac)),
             self.target_ip,
-            self.vlan
-                .map_or_else(|| "-".to_string(), |vlan| vlan.to_string()),
             display_mac(self.eth_src_mac.as_ref()),
             display_mac(self.eth_dst_mac.as_ref()),
             self.gratuitous,
+            self.origin,
         )
     }
 }
@@ -1905,6 +2004,8 @@ pub struct TcpSyn {
     pub mss: Option<u16>,
     /// TCP option kind numbers in order of appearance, including NOP and EOL.
     pub options: Vec<u8>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// A single mDNS message, including unsolicited announcements.
@@ -1941,6 +2042,8 @@ pub struct Mdns {
     pub additionals: Vec<DnsResourceRecord>,
     /// The EDNS OPT pseudo-record, never duplicated in `additionals`.
     pub edns: Option<DnsEdns>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// A single LLMNR message, including unsolicited announcements.
@@ -1977,6 +2080,8 @@ pub struct Llmnr {
     pub additionals: Vec<DnsResourceRecord>,
     /// The EDNS OPT pseudo-record, never duplicated in `additionals`.
     pub edns: Option<DnsEdns>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// A single `NetBIOS` Name Service message.
@@ -2006,6 +2111,8 @@ pub struct Nbns {
     pub authorities: Vec<NbnsResourceRecord>,
     /// The additional records in message order.
     pub additionals: Vec<NbnsResourceRecord>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// A `NetBIOS` Name Service question.
@@ -2108,6 +2215,8 @@ pub struct Ssdp {
     pub start_line: String,
     /// All headers in order of appearance, with name case as carried.
     pub headers: Vec<SsdpHeader>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// An SSDP header with its original name case.
@@ -2164,6 +2273,8 @@ pub struct Dhcpv6 {
     /// Other message-level options in order, including extra Status Codes and whole truncated
     /// IAs; nested options stay in their own scope.
     pub options: Vec<Dhcpv6Option>,
+    /// Where the traffic was captured.
+    pub origin: CaptureOrigin,
 }
 
 /// A `DHCPv6` relay layer.
@@ -2275,14 +2386,6 @@ pub struct Dhcpv6Option {
     pub data: Vec<u8>,
 }
 
-fn display_json_list<T: Serialize>(values: &[T]) -> Result<String, std::fmt::Error> {
-    if values.is_empty() {
-        Ok("-".to_string())
-    } else {
-        serde_json::to_string(values).map_err(|_| std::fmt::Error)
-    }
-}
-
 fn display_json_option<T: Serialize>(value: Option<&T>) -> Result<String, std::fmt::Error> {
     match value {
         Some(value) => serde_json::to_string(value).map_err(|_| std::fmt::Error),
@@ -2294,7 +2397,7 @@ impl Display for TcpSyn {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -2311,6 +2414,7 @@ impl Display for TcpSyn {
             self.mss
                 .map_or_else(|| "-".to_string(), |value| value.to_string()),
             display_json_list(&self.options)?,
+            self.origin,
         )
     }
 }
@@ -2326,7 +2430,7 @@ impl Display for Mdns {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -2340,6 +2444,7 @@ impl Display for Mdns {
             display_json_list(&self.authorities)?,
             display_json_list(&self.additionals)?,
             display_json_option(self.edns.as_ref())?,
+            self.origin,
         )
     }
 }
@@ -2355,7 +2460,7 @@ impl Display for Llmnr {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -2369,6 +2474,7 @@ impl Display for Llmnr {
             display_json_list(&self.authorities)?,
             display_json_list(&self.additionals)?,
             display_json_option(self.edns.as_ref())?,
+            self.origin,
         )
     }
 }
@@ -2384,7 +2490,7 @@ impl Display for Nbns {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -2397,6 +2503,7 @@ impl Display for Nbns {
             display_json_list(&self.answers)?,
             display_json_list(&self.authorities)?,
             display_json_list(&self.additionals)?,
+            self.origin,
         )
     }
 }
@@ -2412,7 +2519,7 @@ impl Display for Ssdp {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -2421,6 +2528,7 @@ impl Display for Ssdp {
             display_mac(self.eth_src_mac.as_ref()),
             sanitize_csv_field(&self.start_line),
             display_json_list(&self.headers)?,
+            self.origin,
         )
     }
 }
@@ -2436,7 +2544,7 @@ impl Display for Dhcpv6 {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -2452,6 +2560,7 @@ impl Display for Dhcpv6 {
             display_json_list(&self.ia_pd)?,
             display_json_option(self.status.as_ref())?,
             display_json_list(&self.options)?,
+            self.origin,
         )
     }
 }
@@ -2551,6 +2660,14 @@ mod tests {
 
         use super::*;
 
+        pub(super) fn origin() -> CaptureOrigin {
+            CaptureOrigin {
+                input_port: "0000:3b:00.0".to_string(),
+                channel_vlan: Some(100),
+                vlan: Some(20),
+            }
+        }
+
         pub(super) fn conn() -> Conn {
             Conn {
                 orig_addr: "192.168.4.76".parse::<IpAddr>().unwrap(),
@@ -2568,6 +2685,7 @@ mod tests {
                 resp_pkts: 511,
                 orig_l2_bytes: 21_515,
                 resp_l2_bytes: 27_889,
+                origin: origin(),
             }
         }
 
@@ -2606,6 +2724,7 @@ mod tests {
                 authorities: vec![],
                 additionals: vec![],
                 edns: None,
+                origin: origin(),
             }
         }
 
@@ -2651,6 +2770,7 @@ mod tests {
                 sname: "server".to_string(),
                 file: "bootfile".to_string(),
                 ip_ttl: Some(64),
+                origin: origin(),
             }
         }
 
@@ -2693,6 +2813,7 @@ mod tests {
                 accept_encoding: String::new(),
                 accept_language: String::new(),
                 pragma: String::new(),
+                origin: origin(),
             }
         }
 
@@ -2710,6 +2831,7 @@ mod tests {
                 orig_l2_bytes: 100,
                 resp_l2_bytes: 100,
                 cookie: "cookie".to_string(),
+                origin: origin(),
             }
         }
 
@@ -2730,6 +2852,7 @@ mod tests {
                 seq_num: 1,
                 data_len: 56,
                 payload: vec![0x08, 0x00, 0xff, 0xff],
+                origin: origin(),
             }
         }
 
@@ -2753,6 +2876,7 @@ mod tests {
                 subject: "Hello".to_string(),
                 agent: "Postfix".to_string(),
                 state: "delivered".to_string(),
+                origin: origin(),
             }
         }
 
@@ -2774,6 +2898,7 @@ mod tests {
                 hostname: "host".to_string(),
                 domainname: "domain".to_string(),
                 success: "true".to_string(),
+                origin: origin(),
             }
         }
 
@@ -2804,6 +2929,7 @@ mod tests {
                 req_etypes: vec![18, 17, 23],
                 enc_part_etype: None,
                 ticket_etype: None,
+                origin: origin(),
             }
         }
 
@@ -2833,6 +2959,7 @@ mod tests {
                 hassh_server: "hassh_srv_val".to_string(),
                 client_shka: "cshka".to_string(),
                 server_shka: "sshka".to_string(),
+                origin: origin(),
             }
         }
 
@@ -2861,6 +2988,7 @@ mod tests {
                     reason: 0,
                 }],
                 request: vec!["0:0".to_string()],
+                origin: origin(),
             }
         }
 
@@ -2898,6 +3026,7 @@ mod tests {
                 issuer_org_unit_name: "Unit".to_string(),
                 issuer_common_name: "CA".to_string(),
                 last_alert: 0,
+                origin: origin(),
             }
         }
 
@@ -2934,6 +3063,7 @@ mod tests {
                 called_station_id: b"called".to_vec(),
                 nas_port_id: b"port".to_vec(),
                 acct_session_id: vec![0, 255, 9, 10, 44],
+                origin: origin(),
             }
         }
 
@@ -2964,6 +3094,7 @@ mod tests {
                     file_size: 1024,
                     file_id: "id123".to_string(),
                 }],
+                origin: origin(),
             }
         }
 
@@ -2986,6 +3117,7 @@ mod tests {
                 connack_reason: 0,
                 subscribe: vec!["/topic".to_string()],
                 suback_reason: vec![0],
+                origin: origin(),
             }
         }
 
@@ -3009,6 +3141,7 @@ mod tests {
                 diagnostic_message: vec!["diagnostic".to_string()],
                 object: vec!["cn=users,dc=example,dc=com".to_string()],
                 argument: vec!["arg".to_string()],
+                origin: origin(),
             }
         }
 
@@ -3027,6 +3160,7 @@ mod tests {
                 resp_l2_bytes: 1_800,
                 read_files: vec!["/mnt/share/read.txt".to_string()],
                 write_files: vec!["/mnt/share/write.txt".to_string()],
+                origin: origin(),
             }
         }
 
@@ -3054,6 +3188,7 @@ mod tests {
                 access_time: 1_700_000_100,
                 write_time: 1_700_000_200,
                 change_time: 1_700_000_300,
+                origin: origin(),
             }
         }
 
@@ -3081,7 +3216,422 @@ mod tests {
                 chaddr: vec![0, 1, 2, 3, 4, 5],
                 sname: "server".to_string(),
                 file: "bootfile".to_string(),
+                origin: origin(),
             }
+        }
+
+        pub(super) fn malformed_dns() -> MalformedDns {
+            MalformedDns {
+                orig_addr: "10.0.0.1".parse().unwrap(),
+                orig_port: 1111,
+                resp_addr: "10.0.0.2".parse().unwrap(),
+                resp_port: 2222,
+                proto: 17,
+                start_time: 2_000,
+                duration: 50,
+                orig_pkts: 2,
+                resp_pkts: 3,
+                orig_l2_bytes: 200,
+                resp_l2_bytes: 300,
+                trans_id: 42,
+                flags: 0x1234,
+                question_count: 1,
+                answer_count: 0,
+                authority_count: 0,
+                additional_count: 0,
+                query_count: 2,
+                resp_count: 1,
+                query_bytes: 128,
+                resp_bytes: 256,
+                query_body: vec![b"query".to_vec()],
+                resp_body: vec![b"resp".to_vec()],
+                origin: origin(),
+            }
+        }
+
+        pub(super) fn tcp_syn() -> TcpSyn {
+            TcpSyn {
+                orig_addr: "192.0.2.1".parse().unwrap(),
+                orig_port: 50_000,
+                resp_addr: "192.0.2.2".parse().unwrap(),
+                resp_port: 443,
+                start_time: 15_000,
+                eth_src_mac: Some([0x00, 0x0a, 0xbc, 0xde, 0xf0, 0x12]),
+                eth_dst_mac: None,
+                ip_ttl: 64,
+                df: true,
+                tcp_flags: 2,
+                window: 65_535,
+                window_scale: Some(7),
+                mss: Some(1_460),
+                options: vec![2, 1, 3],
+                origin: origin(),
+            }
+        }
+
+        pub(super) fn mdns() -> Mdns {
+            Mdns {
+                orig_addr: "fe80::1".parse().unwrap(),
+                orig_port: 50_001,
+                resp_addr: "ff02::fb".parse().unwrap(),
+                resp_port: 5_353,
+                start_time: 16_000,
+                eth_src_mac: None,
+                trans_id: 42,
+                flags: 0x8400,
+                questions: vec![],
+                answers: vec![],
+                authorities: vec![],
+                additionals: vec![],
+                edns: None,
+                origin: origin(),
+            }
+        }
+
+        pub(super) fn llmnr() -> Llmnr {
+            Llmnr {
+                orig_addr: "fe80::1".parse().unwrap(),
+                orig_port: 50_001,
+                resp_addr: "ff02::fb".parse().unwrap(),
+                resp_port: 5_355,
+                start_time: 16_000,
+                eth_src_mac: None,
+                trans_id: 42,
+                flags: 0x8400,
+                questions: vec![],
+                answers: vec![],
+                authorities: vec![],
+                additionals: vec![],
+                edns: None,
+                origin: origin(),
+            }
+        }
+
+        pub(super) fn nbns() -> Nbns {
+            Nbns {
+                orig_addr: "fe80::1".parse().unwrap(),
+                orig_port: 50_001,
+                resp_addr: "ff02::fb".parse().unwrap(),
+                resp_port: 137,
+                start_time: 16_000,
+                eth_src_mac: None,
+                trans_id: 42,
+                flags: 0x8400,
+                questions: vec![],
+                answers: vec![],
+                authorities: vec![],
+                additionals: vec![],
+                origin: origin(),
+            }
+        }
+
+        pub(super) fn ssdp() -> Ssdp {
+            Ssdp {
+                orig_addr: "192.0.2.1".parse().unwrap(),
+                orig_port: 50_002,
+                resp_addr: "239.255.255.250".parse().unwrap(),
+                resp_port: 1_900,
+                start_time: 17_000,
+                eth_src_mac: None,
+                start_line: "NOTIFY * HTTP/1.1".to_string(),
+                headers: vec![],
+                origin: origin(),
+            }
+        }
+
+        pub(super) fn dhcpv6() -> Dhcpv6 {
+            Dhcpv6 {
+                orig_addr: "fe80::1".parse().unwrap(),
+                orig_port: 546,
+                resp_addr: "ff02::1:2".parse().unwrap(),
+                resp_port: 547,
+                start_time: 18_000,
+                eth_src_mac: None,
+                relays: vec![],
+                msg_type: 1,
+                transaction_id: 0x00ab_cdef,
+                client_duid: vec![0, 171, 255],
+                server_duid: vec![],
+                ia_na: vec![],
+                ia_pd: vec![],
+                status: None,
+                options: vec![],
+                origin: origin(),
+            }
+        }
+    }
+
+    /// Checks that `origin` is the last field in bincode and the last three
+    /// columns in text, after `own_columns` columns that do not depend on it.
+    fn assert_origin_is_last<T>(
+        mut record: T,
+        set_origin: fn(&mut T, CaptureOrigin),
+        own_columns: usize,
+    ) where
+        T: Clone
+            + std::fmt::Debug
+            + serde::de::DeserializeOwned
+            + Display
+            + PartialEq
+            + ResponseRangeData
+            + Serialize,
+    {
+        let cases = [
+            (CaptureOrigin::default(), ["-", "-", "-"]),
+            (fixtures::origin(), ["0000:3b:00.0", "100", "20"]),
+            (
+                CaptureOrigin {
+                    input_port: "eth\t0".to_string(),
+                    channel_vlan: None,
+                    vlan: Some(4094),
+                },
+                ["eth 0", "-", "4094"],
+            ),
+        ];
+        let mut own_parts = Vec::new();
+        for (origin, columns) in cases {
+            set_origin(&mut record, origin.clone());
+
+            let bytes = bincode::serialize(&record).unwrap();
+            assert_eq!(bincode::deserialize::<T>(&bytes).unwrap(), record);
+            let own_bytes = bytes
+                .strip_suffix(bincode::serialize(&origin).unwrap().as_slice())
+                .unwrap()
+                .to_vec();
+
+            let fields = display_fields(&record);
+            assert_eq!(fields.len(), own_columns + 3);
+            let (own_fields, origin_fields) = fields.split_at(own_columns);
+            assert_eq!(origin_fields, columns);
+            let response = response_fields(&record, 1_000, "sensor");
+            assert_eq!(response.get(2..).unwrap(), fields);
+
+            own_parts.push((own_bytes, own_fields.to_vec()));
+        }
+        assert!(own_parts.windows(2).all(|pair| pair.first() == pair.last()));
+    }
+
+    #[test]
+    fn test_origin_ends_every_network_record() {
+        macro_rules! check {
+            ($($record:expr => $own_columns:expr),+ $(,)?) => {
+                $(assert_origin_is_last(
+                    $record,
+                    |record, origin| record.origin = origin,
+                    $own_columns,
+                );)+
+            };
+        }
+        check!(
+            fixtures::conn() => 15,
+            fixtures::dns() => 27,
+            fixtures::malformed_dns() => 23,
+            fixtures::http() => 37,
+            fixtures::rdp() => 12,
+            fixtures::smtp() => 18,
+            fixtures::ntlm() => 16,
+            fixtures::kerberos() => 25,
+            fixtures::ssh() => 24,
+            fixtures::dcerpc() => 13,
+            fixtures::ftp() => 14,
+            fixtures::mqtt() => 17,
+            fixtures::ldap() => 18,
+            fixtures::tls() => 32,
+            fixtures::smb() => 22,
+            fixtures::nfs() => 13,
+            fixtures::bootp() => 22,
+            fixtures::dhcp(vec![]) => 40,
+            fixtures::radius() => 31,
+            fixtures::icmp() => 15,
+            arp_fixture() => 9,
+            fixtures::tcp_syn() => 14,
+            fixtures::mdns() => 13,
+            fixtures::llmnr() => 13,
+            fixtures::nbns() => 12,
+            fixtures::ssdp() => 8,
+            fixtures::dhcpv6() => 15,
+        );
+    }
+
+    #[test]
+    fn test_capture_origin_bincode_field_order() {
+        let origin = fixtures::origin();
+        assert_eq!(
+            bincode::serialize(&origin).unwrap(),
+            bincode::serialize(&("0000:3b:00.0", Some(100_u16), Some(20_u16))).unwrap()
+        );
+    }
+
+    /// Checks a record's Community ID against its addresses and ports with the
+    /// given protocol, in both directions.
+    macro_rules! check_community_id {
+        ($record:expr, $proto:expr) => {
+            let mut record = $record;
+            for seed in [0, 1] {
+                let expected = community_id(
+                    record.orig_addr,
+                    record.orig_port,
+                    record.resp_addr,
+                    record.resp_port,
+                    $proto,
+                    seed,
+                );
+                assert_eq!(record.community_id(seed), Some(expected.clone()));
+                std::mem::swap(&mut record.orig_addr, &mut record.resp_addr);
+                std::mem::swap(&mut record.orig_port, &mut record.resp_port);
+                assert_eq!(record.community_id(seed), Some(expected));
+            }
+        };
+    }
+
+    #[test]
+    fn test_community_id_uses_the_proto_of_the_record() {
+        macro_rules! check {
+            ($($record:expr),+ $(,)?) => {
+                $(for proto in [6, 17, 132] {
+                    let mut record = $record;
+                    record.proto = proto;
+                    check_community_id!(record, proto);
+                })+
+            };
+        }
+        check!(
+            fixtures::conn(),
+            fixtures::dns(),
+            fixtures::malformed_dns(),
+            fixtures::http(),
+            fixtures::rdp(),
+            fixtures::smtp(),
+            fixtures::ntlm(),
+            fixtures::kerberos(),
+            fixtures::ssh(),
+            fixtures::dcerpc(),
+            fixtures::ftp(),
+            fixtures::mqtt(),
+            fixtures::ldap(),
+            fixtures::tls(),
+            fixtures::smb(),
+            fixtures::nfs(),
+            fixtures::bootp(),
+            fixtures::dhcp(vec![]),
+            fixtures::radius(),
+        );
+    }
+
+    #[test]
+    fn test_community_id_uses_the_implied_protocol() {
+        check_community_id!(fixtures::tcp_syn(), 6);
+        check_community_id!(fixtures::mdns(), 17);
+        check_community_id!(fixtures::llmnr(), 17);
+        check_community_id!(fixtures::nbns(), 17);
+        check_community_id!(fixtures::ssdp(), 17);
+        check_community_id!(fixtures::dhcpv6(), 17);
+    }
+
+    #[test]
+    fn test_community_id_of_icmp_flows() {
+        // Reference values of the specification, for seeds 0 and 1.
+        let cases = [
+            (
+                1,
+                ["192.168.0.89", "192.168.0.1"],
+                (8, 0),
+                [
+                    "1:X0snYXpgwiv9TZtqg64sgzUn6Dk=",
+                    "1:03g6IloqVBdcZlPyX8r0hgoE7kA=",
+                ],
+            ),
+            (
+                1,
+                ["10.0.0.1", "10.0.0.2"],
+                (11, 0),
+                [
+                    "1:YHxtAirCG//0OzkcVAukqKQN9xM=",
+                    "1:XjUibYHaafLQ3pxQeiMI8g25q20=",
+                ],
+            ),
+            (
+                58,
+                ["3ffe:507:0:1:200:86ff:fe05:80da", "3ffe:501:0:1001::2"],
+                (128, 0),
+                [
+                    "1:+TW+HtLHvV1xnGhV1lv7XoJrqQg=",
+                    "1:GfZxjAkDk2MkegpBYHV6tadtFXQ=",
+                ],
+            ),
+            (
+                58,
+                [
+                    "3ffe:501:410:0:2c0:dfff:fe47:33e",
+                    "3ffe:507:0:1:200:86ff:fe05:80da",
+                ],
+                (1, 4),
+                [
+                    "1:hLZd0XGWojozrvxqE0dWB1iM6R0=",
+                    "1:W8MHwXpWzpoSTD+cGcaJr4u0ys8=",
+                ],
+            ),
+        ];
+        for (proto, [orig_addr, resp_addr], (icmp_type, icmp_code), ids) in cases {
+            let icmp = Icmp {
+                orig_addr: orig_addr.parse().unwrap(),
+                resp_addr: resp_addr.parse().unwrap(),
+                proto,
+                icmp_type,
+                icmp_code,
+                ..fixtures::icmp()
+            };
+            let conn = Conn {
+                orig_addr: icmp.orig_addr,
+                orig_port: icmp_type.into(),
+                resp_addr: icmp.resp_addr,
+                resp_port: icmp_code.into(),
+                proto,
+                ..fixtures::conn()
+            };
+            for (seed, id) in (0..).zip(ids) {
+                assert_eq!(icmp.community_id(seed).as_deref(), Some(id));
+                assert_eq!(conn.community_id(seed).as_deref(), Some(id));
+            }
+        }
+    }
+
+    #[test]
+    fn test_community_id_of_icmp_in_both_directions() {
+        // A request and its reply share an ID.
+        let request = fixtures::icmp();
+        let reply = Icmp {
+            orig_addr: request.resp_addr,
+            resp_addr: request.orig_addr,
+            icmp_type: 0,
+            ..request.clone()
+        };
+        assert_eq!(request.community_id(0), reply.community_id(0));
+
+        // Destination unreachable has no counterpart, so direction and code
+        // matter.
+        let unreachable = Icmp {
+            icmp_type: 3,
+            icmp_code: 1,
+            ..request
+        };
+        let reversed = Icmp {
+            orig_addr: unreachable.resp_addr,
+            resp_addr: unreachable.orig_addr,
+            ..unreachable.clone()
+        };
+        let other_code = Icmp {
+            icmp_code: 3,
+            ..unreachable.clone()
+        };
+        assert_ne!(unreachable.community_id(0), reversed.community_id(0));
+        assert_ne!(unreachable.community_id(0), other_code.community_id(0));
+    }
+
+    #[test]
+    fn test_arp_has_no_community_id() {
+        for seed in [0, 1] {
+            assert_eq!(arp_fixture().community_id(seed), None);
         }
     }
 
@@ -3090,7 +3640,7 @@ mod tests {
         let conn = fixtures::conn();
 
         let fields = display_fields(&conn);
-        assert_eq!(fields.len(), 15);
+        assert_eq!(fields.len(), 18);
         assert_field_values(
             &fields,
             &[
@@ -3114,9 +3664,10 @@ mod tests {
         assert_eq!(
             output,
             "192.168.4.76\t46378\t192.168.4.76\t80\t6\tS F  \t\
-             1970-01-01T00:00:00.000001+00:00\t500\t-\t77\t295\t397\t511\t21515\t27889"
+             1970-01-01T00:00:00.000001+00:00\t500\t-\t77\t295\t397\t511\t21515\t27889\
+             \t0000:3b:00.0\t100\t20"
         );
-        assert_eq!(output.split('\t').count(), 15);
+        assert_eq!(output.split('\t').count(), 18);
         assert_eq!(output.lines().count(), 1);
         assert!(!output.contains('\r'));
     }
@@ -3126,7 +3677,7 @@ mod tests {
         let conn = fixtures::conn();
 
         let fields = response_fields(&conn, 1_234_567_890, "conn-sensor");
-        assert_eq!(fields.len(), 17);
+        assert_eq!(fields.len(), 20);
         assert_field_values(
             &fields,
             &[
@@ -3300,12 +3851,13 @@ mod tests {
             "true".to_string(), "false".to_string(),
             r#"[{"name":"example.com","rtype":1,"class":1,"ttl":3600,"data":{"Address":"1.2.3.4"}}]"#.to_string(),
             "-".to_string(), "-".to_string(), "-".to_string(),
+            "0000:3b:00.0".to_string(), "100".to_string(), "20".to_string(),
         ];
         let fields = display_fields(&dns);
-        assert_eq!(fields.len(), 27);
+        assert_eq!(fields.len(), 30);
         assert_eq!(fields, expected);
         let fields = response_fields(&dns, 1_000, "dns-sensor");
-        assert_eq!(fields.len(), 29);
+        assert_eq!(fields.len(), 32);
         assert_eq!(fields.first(), Some(&fmt_time(1_000)));
         assert_eq!(fields.get(1).map(String::as_str), Some("dns-sensor"));
         assert_eq!(fields.get(13).map(String::as_str), Some("example.com"));
@@ -3333,7 +3885,7 @@ mod tests {
             (display_fields(&dns), 0),
             (response_fields(&dns, 1000, "dns-sensor"), 2),
         ] {
-            assert_eq!(fields.len(), 27 + offset);
+            assert_eq!(fields.len(), 30 + offset);
             for (index, records) in [
                 (23, &dns.answers),
                 (24, &dns.authorities),
@@ -3377,7 +3929,7 @@ mod tests {
             (display_fields(&dns), 0),
             (response_fields(&dns, 1000, "dns-sensor"), 2),
         ] {
-            assert_eq!(fields.len(), 27 + offset);
+            assert_eq!(fields.len(), 30 + offset);
             assert_placeholder_fields(
                 &fields,
                 &[23 + offset, 24 + offset, 25 + offset, 26 + offset],
@@ -3409,7 +3961,7 @@ mod tests {
             (display_fields(&dns), 0),
             (response_fields(&dns, 1000, "dns-sensor"), 2),
         ] {
-            assert_eq!(fields.len(), 27 + offset);
+            assert_eq!(fields.len(), 30 + offset);
             let column = fields.get(23 + offset).unwrap();
             assert!(!column.contains(['\t', '\n', '\r']));
             let decoded: Vec<DnsResourceRecord> = serde_json::from_str(column).unwrap();
@@ -3426,34 +3978,10 @@ mod tests {
 
     #[test]
     fn test_malformed_dns_response_data_envelope() {
-        let malformed = MalformedDns {
-            orig_addr: "10.0.0.1".parse().unwrap(),
-            orig_port: 1111,
-            resp_addr: "10.0.0.2".parse().unwrap(),
-            resp_port: 2222,
-            proto: 17,
-            start_time: 2_000,
-            duration: 50,
-            orig_pkts: 2,
-            resp_pkts: 3,
-            orig_l2_bytes: 200,
-            resp_l2_bytes: 300,
-            trans_id: 42,
-            flags: 0x1234,
-            question_count: 1,
-            answer_count: 0,
-            authority_count: 0,
-            additional_count: 0,
-            query_count: 2,
-            resp_count: 1,
-            query_bytes: 128,
-            resp_bytes: 256,
-            query_body: vec![b"query".to_vec()],
-            resp_body: vec![b"resp".to_vec()],
-        };
+        let malformed = fixtures::malformed_dns();
 
         let fields = response_fields(&malformed, 9_999, "malformed-dns");
-        assert_eq!(fields.len(), 25);
+        assert_eq!(fields.len(), 28);
         assert_eq!(fields[0], fmt_time(9_999));
         assert_eq!(fields[1], "malformed-dns");
         assert_eq!(fields[14], "4660");
@@ -3474,7 +4002,7 @@ mod tests {
         let csv_output = format!("{http}");
         let fields: Vec<&str> = csv_output.split('\t').collect();
 
-        assert_eq!(fields.len(), 37);
+        assert_eq!(fields.len(), 40);
         assert_eq!(fields[16], "Mozilla/5.0 (Windows NT 10.0; Win64)");
         assert!(!fields[16].contains('\n'));
         assert!(!fields[16].contains('\r'));
@@ -3497,7 +4025,7 @@ mod tests {
         let csv_output = format!("{http}");
         let fields: Vec<&str> = csv_output.split('\t').collect();
 
-        assert_eq!(fields.len(), 37);
+        assert_eq!(fields.len(), 40);
         assert_eq!(fields[16], "-");
         assert_eq!(fields[29], "-");
     }
@@ -3518,7 +4046,7 @@ mod tests {
         };
 
         let fields = response_fields(&http, 1000, "http-sensor");
-        assert_eq!(fields.len(), 39);
+        assert_eq!(fields.len(), 42);
         assert_eq!(fields[0], fmt_time(1_000));
         assert_eq!(fields[1], "http-sensor");
         assert_eq!(fields[2], "127.0.0.1");
@@ -3554,7 +4082,7 @@ mod tests {
         let http = http_with_request_headers();
 
         let fields = display_fields(&http);
-        assert_eq!(fields.len(), 37);
+        assert_eq!(fields.len(), 40);
         assert_field_values(
             &fields,
             &[
@@ -3585,7 +4113,7 @@ mod tests {
         };
 
         let fields = display_fields(&http);
-        assert_eq!(fields.len(), 37);
+        assert_eq!(fields.len(), 40);
         assert_placeholder_fields(&fields, &[31, 32, 33, 34, 35, 36]);
     }
 
@@ -3602,7 +4130,7 @@ mod tests {
         };
 
         let fields = display_fields(&http);
-        assert_eq!(fields.len(), 37);
+        assert_eq!(fields.len(), 40);
         assert_field_values(
             &fields,
             &[
@@ -3624,7 +4152,7 @@ mod tests {
         let http = http_with_request_headers();
 
         let fields = response_fields(&http, 1_000, "http-sensor");
-        assert_eq!(fields.len(), 39);
+        assert_eq!(fields.len(), 42);
         assert_eq!(fields[0], fmt_time(1_000));
         assert_eq!(fields[1], "http-sensor");
         assert_field_values(
@@ -3753,12 +4281,12 @@ mod tests {
         let rdp = fixtures::rdp();
 
         let display = display_fields(&rdp);
-        assert_eq!(display.len(), 12);
+        assert_eq!(display.len(), 15);
         assert_field_values(&display, &[(11, "cookie")]);
         assert_eq!(display[5], fmt_time(rdp.start_time));
 
         let fields = response_fields(&rdp, 2_000, "rdp-sensor");
-        assert_eq!(fields.len(), 14);
+        assert_eq!(fields.len(), 17);
         assert_field_values(&fields, &[(1, "rdp-sensor"), (13, "cookie")]);
         assert_eq!(fields[0], fmt_time(2_000));
     }
@@ -3768,7 +4296,7 @@ mod tests {
         let smtp = fixtures::smtp();
 
         let fields = response_fields(&smtp, 3_000, "smtp-sensor");
-        assert_eq!(fields.len(), 20);
+        assert_eq!(fields.len(), 23);
         assert_field_values(
             &fields,
             &[
@@ -3794,7 +4322,7 @@ mod tests {
         let ntlm = fixtures::ntlm();
 
         let fields = response_fields(&ntlm, 4_000, "ntlm-sensor");
-        assert_eq!(fields.len(), 18);
+        assert_eq!(fields.len(), 21);
         assert_field_values(
             &fields,
             &[
@@ -3818,7 +4346,7 @@ mod tests {
         let kerberos = fixtures::kerberos();
 
         let fields = response_fields(&kerberos, 5_000, "kerberos-sensor");
-        assert_eq!(fields.len(), 27);
+        assert_eq!(fields.len(), 30);
         assert_field_values(
             &fields,
             &[
@@ -3843,7 +4371,7 @@ mod tests {
         };
 
         let fields = display_fields(&kerberos);
-        assert_eq!(fields.len(), 25);
+        assert_eq!(fields.len(), 28);
         assert_field_values(&fields, &[(14, "-"), (16, "-"), (17, "-"), (19, "-")]);
     }
 
@@ -3970,7 +4498,7 @@ mod tests {
         let kerberos = kerberos_with_identification_filled();
 
         let fields = display_fields(&kerberos);
-        assert_eq!(fields.len(), 25);
+        assert_eq!(fields.len(), 28);
         let existing = [
             "198.51.100.1".to_string(),
             "88".to_string(),
@@ -3995,7 +4523,7 @@ mod tests {
         ];
         assert_eq!(fields[..20], existing);
         assert_eq!(
-            fields[20..],
+            fields[20..25],
             ["11", "2", "18,17,23,-128", "-135", "18"].map(str::to_owned)
         );
     }
@@ -4005,8 +4533,8 @@ mod tests {
         let kerberos = kerberos_with_identification_unknown();
 
         let fields = display_fields(&kerberos);
-        assert_eq!(fields.len(), 25);
-        assert_eq!(fields[20..], ["0", "0", "-", "-", "-"].map(str::to_owned));
+        assert_eq!(fields.len(), 28);
+        assert_eq!(fields[20..25], ["0", "0", "-", "-", "-"].map(str::to_owned));
     }
 
     #[test]
@@ -4014,7 +4542,7 @@ mod tests {
         let kerberos = kerberos_with_identification_filled();
 
         let fields = response_fields(&kerberos, 5_000, "kerberos-sensor");
-        assert_eq!(fields.len(), 27);
+        assert_eq!(fields.len(), 30);
         assert_field_values(
             &fields,
             &[
@@ -4034,7 +4562,7 @@ mod tests {
         let ssh = fixtures::ssh();
 
         let display = display_fields(&ssh);
-        assert_eq!(display.len(), 24);
+        assert_eq!(display.len(), 27);
         assert_field_values(
             &display,
             &[
@@ -4047,7 +4575,7 @@ mod tests {
         );
 
         let fields = response_fields(&ssh, 1000, "ssh-sensor");
-        assert_eq!(fields.len(), 26);
+        assert_eq!(fields.len(), 29);
         assert_field_values(
             &fields,
             &[
@@ -4081,7 +4609,7 @@ mod tests {
         };
 
         let fields = display_fields(&ssh);
-        assert_eq!(fields.len(), 24);
+        assert_eq!(fields.len(), 27);
         for (index, _) in fields.iter().enumerate().take(23 + 1).skip(11) {
             assert_eq!(
                 fields[index], "-",
@@ -4095,7 +4623,7 @@ mod tests {
         let dcerpc = fixtures::dcerpc();
 
         let display = display_fields(&dcerpc);
-        assert_eq!(display.len(), 13);
+        assert_eq!(display.len(), 16);
         assert_field_values(
             &display,
             &[
@@ -4108,7 +4636,7 @@ mod tests {
         );
 
         let fields = response_fields(&dcerpc, 1000, "dcerpc-sensor");
-        assert_eq!(fields.len(), 15);
+        assert_eq!(fields.len(), 18);
         assert_field_values(
             &fields,
             &[
@@ -4132,7 +4660,7 @@ mod tests {
         };
 
         let fields = display_fields(&dcerpc);
-        assert_eq!(fields.len(), 13);
+        assert_eq!(fields.len(), 16);
         assert_field_values(&fields, &[(11, "-"), (12, "-")]);
     }
 
@@ -4141,7 +4669,7 @@ mod tests {
         let ftp = fixtures::ftp();
 
         let fields = response_fields(&ftp, 6_000, "ftp-sensor");
-        assert_eq!(fields.len(), 16);
+        assert_eq!(fields.len(), 19);
         assert_eq!(fields[1], "ftp-sensor");
         assert_eq!(fields[13], "ftp_user");
         assert_eq!(fields[14], "ftp_pass");
@@ -4156,7 +4684,7 @@ mod tests {
         let mqtt = fixtures::mqtt();
 
         let fields = response_fields(&mqtt, 7_000, "mqtt-sensor");
-        assert_eq!(fields.len(), 19);
+        assert_eq!(fields.len(), 22);
         assert_field_values(
             &fields,
             &[
@@ -4181,7 +4709,7 @@ mod tests {
         let ldap = fixtures::ldap();
 
         let fields = response_fields(&ldap, 8_000, "ldap-sensor");
-        assert_eq!(fields.len(), 20);
+        assert_eq!(fields.len(), 23);
         assert_eq!(fields[1], "ldap-sensor");
         assert_eq!(fields[13], "1");
         assert_eq!(fields[14], "3");
@@ -4227,10 +4755,11 @@ mod tests {
             issuer_org_unit_name: "Unit".to_string(),
             issuer_common_name: "CA".to_string(),
             last_alert: 0,
+            origin: fixtures::origin(),
         };
 
         let fields = response_fields(&tls, 9_000, "tls-sensor");
-        assert_eq!(fields.len(), 34);
+        assert_eq!(fields.len(), 37);
         assert_eq!(fields[1], "tls-sensor");
         assert_eq!(fields[13], "example.com");
         assert_eq!(fields[14], "h2");
@@ -4248,7 +4777,7 @@ mod tests {
         let smb = fixtures::smb();
 
         let fields = response_fields(&smb, 10_000, "smb-sensor");
-        assert_eq!(fields.len(), 24);
+        assert_eq!(fields.len(), 27);
         assert_field_values(
             &fields,
             &[
@@ -4273,7 +4802,7 @@ mod tests {
         };
 
         let fields = display_fields(&smb);
-        assert_eq!(fields.len(), 22);
+        assert_eq!(fields.len(), 25);
         assert_field_values(&fields, &[(12, "-"), (13, "-"), (14, "-")]);
     }
 
@@ -4282,7 +4811,7 @@ mod tests {
         let nfs = fixtures::nfs();
 
         let fields = response_fields(&nfs, 11_000, "nfs-sensor");
-        assert_eq!(fields.len(), 15);
+        assert_eq!(fields.len(), 18);
         assert_eq!(fields[1], "nfs-sensor");
         assert_eq!(fields[13], "/mnt/share/read.txt");
         assert_eq!(fields[14], "/mnt/share/write.txt");
@@ -4293,7 +4822,7 @@ mod tests {
         let bootp = fixtures::bootp();
 
         let fields = response_fields(&bootp, 12_000, "bootp-sensor");
-        assert_eq!(fields.len(), 24);
+        assert_eq!(fields.len(), 27);
         assert_field_values(
             &fields,
             &[
@@ -4321,7 +4850,7 @@ mod tests {
     /// The column of `options` in the `Dhcp` `Display` output.
     const DHCP_OPTIONS_DISPLAY_INDEX: usize = 29;
     /// The column count of the `Dhcp` `Display` output.
-    const DHCP_DISPLAY_FIELD_COUNT: usize = 40;
+    const DHCP_DISPLAY_FIELD_COUNT: usize = 43;
     /// The column of `options` in the `Dhcp` range response CSV, which
     /// prefixes the timestamp and the sensor.
     const DHCP_OPTIONS_RESPONSE_INDEX: usize = DHCP_OPTIONS_DISPLAY_INDEX + 2;
@@ -4461,7 +4990,7 @@ mod tests {
         ];
         assert_eq!(fields[..=DHCP_OPTIONS_DISPLAY_INDEX], existing);
         assert_eq!(
-            fields[DHCP_OPTIONS_DISPLAY_INDEX + 1..],
+            fields[DHCP_OPTIONS_DISPLAY_INDEX + 1..DHCP_DISPLAY_FIELD_COUNT - 3],
             [
                 "2271560481",
                 "0,26,43,60,77,94",
@@ -4547,9 +5076,9 @@ mod tests {
             (display_fields(&unknown), 0),
             (response_fields(&unknown, 13_000, "dhcp-sensor"), 2),
         ] {
-            assert_eq!(fields.len(), 40 + offset);
+            assert_eq!(fields.len(), 43 + offset);
             assert_eq!(
-                fields.get(33 + offset..).unwrap(),
+                fields.get(33 + offset..40 + offset).unwrap(),
                 ["0", "0", "0", "0", "-", "-", "-"]
             );
         }
@@ -4571,7 +5100,7 @@ mod tests {
             (display_fields(&dhcp), 0),
             (response_fields(&dhcp, 13_000, "dhcp-sensor"), 2),
         ] {
-            assert_eq!(fields.len(), 40 + offset);
+            assert_eq!(fields.len(), 43 + offset);
             assert_eq!(fields.get(37 + offset), bootp_fields.get(20));
             assert_eq!(fields.get(38 + offset), bootp_fields.get(21));
             assert_eq!(
@@ -4591,9 +5120,9 @@ mod tests {
         let bytes = bincode::serialize(&radius).unwrap();
         assert_eq!(bincode::deserialize::<Radius>(&bytes).unwrap(), radius);
         let fields = display_fields(&radius);
-        assert_eq!(fields.len(), 31);
+        assert_eq!(fields.len(), 34);
         assert_eq!(
-            fields.get(24..).unwrap(),
+            fields.get(24..31).unwrap(),
             [
                 "ok",
                 "1",
@@ -4605,7 +5134,7 @@ mod tests {
             ]
         );
         let response = response_fields(&radius, 14_000, "radius-sensor");
-        assert_eq!(response.len(), 33);
+        assert_eq!(response.len(), 36);
         assert_eq!(response.get(2..).unwrap(), fields);
     }
 
@@ -4614,7 +5143,7 @@ mod tests {
         let radius = fixtures::radius();
 
         let fields = response_fields(&radius, 14_000, "radius-sensor");
-        assert_eq!(fields.len(), 33);
+        assert_eq!(fields.len(), 36);
         assert_field_values(
             &fields,
             &[
@@ -4655,7 +5184,7 @@ mod tests {
         let csv_output = format!("{icmp}");
         let fields: Vec<&str> = csv_output.split('\t').collect();
 
-        assert_eq!(fields.len(), 15);
+        assert_eq!(fields.len(), 18);
         assert_eq!(fields[0], "192.168.1.1");
         assert_eq!(fields[1], "192.168.1.2");
         assert_eq!(fields[2], "1");
@@ -4676,7 +5205,7 @@ mod tests {
         let icmp = fixtures::icmp();
 
         let fields = response_fields(&icmp, 1_000_000_000, "icmp-sensor");
-        assert_eq!(fields.len(), 17);
+        assert_eq!(fields.len(), 20);
         assert_eq!(fields[0], fmt_time(1_000_000_000));
         assert_eq!(fields[1], "icmp-sensor");
         assert_eq!(fields[11], "8");
@@ -4698,7 +5227,7 @@ mod tests {
         };
 
         let fields = display_fields(&smtp);
-        assert_eq!(fields.len(), 18);
+        assert_eq!(fields.len(), 21);
         assert_placeholder_fields(&fields, &[11, 12, 13, 14, 15, 16, 17]);
     }
 
@@ -4714,7 +5243,7 @@ mod tests {
         };
 
         let fields = display_fields(&ntlm);
-        assert_eq!(fields.len(), 16);
+        assert_eq!(fields.len(), 19);
         assert_placeholder_fields(&fields, &[11, 12, 13, 14, 15]);
     }
 
@@ -4742,7 +5271,7 @@ mod tests {
         };
 
         let fields = display_fields(&tls);
-        assert_eq!(fields.len(), 32);
+        assert_eq!(fields.len(), 35);
         assert_placeholder_fields(
             &fields,
             &[
@@ -4772,7 +5301,7 @@ mod tests {
             (display_fields(&radius), 0),
             (response_fields(&radius, 14_000, "radius-sensor"), 2),
         ] {
-            assert_eq!(fields.len(), 31 + offset);
+            assert_eq!(fields.len(), 34 + offset);
             assert_field_values(&fields, &[(25 + offset, "0"), (26 + offset, "0.0.0.0")]);
             let empty_columns = [16, 17, 18, 21, 22, 27, 28, 29, 30].map(|index| index + offset);
             assert_placeholder_fields(&fields, &empty_columns);
@@ -4789,7 +5318,7 @@ mod tests {
         };
 
         let fields = display_fields(&ftp);
-        assert_eq!(fields.len(), 14);
+        assert_eq!(fields.len(), 17);
         assert_placeholder_fields(&fields, &[11, 12, 13]);
     }
 
@@ -4804,7 +5333,7 @@ mod tests {
         };
 
         let fields = display_fields(&mqtt);
-        assert_eq!(fields.len(), 17);
+        assert_eq!(fields.len(), 20);
         assert_placeholder_fields(&fields, &[11, 13, 15, 16]);
     }
 
@@ -4820,7 +5349,7 @@ mod tests {
         };
 
         let fields = display_fields(&ldap);
-        assert_eq!(fields.len(), 18);
+        assert_eq!(fields.len(), 21);
         assert_placeholder_fields(&fields, &[13, 14, 15, 16, 17]);
     }
 
@@ -4833,7 +5362,7 @@ mod tests {
         };
 
         let fields = display_fields(&nfs);
-        assert_eq!(fields.len(), 13);
+        assert_eq!(fields.len(), 16);
         assert_placeholder_fields(&fields, &[11, 12]);
     }
 
@@ -4847,7 +5376,7 @@ mod tests {
         };
 
         let fields = display_fields(&bootp);
-        assert_eq!(fields.len(), 22);
+        assert_eq!(fields.len(), 25);
         assert_placeholder_fields(&fields, &[19, 20, 21]);
     }
 
@@ -4859,10 +5388,10 @@ mod tests {
             sender_ip: IpAddr::from([192, 0, 2, 1]),
             target_mac: [0; 6],
             target_ip: IpAddr::from([192, 0, 2, 2]),
-            vlan: None,
             eth_src_mac: None,
             eth_dst_mac: None,
             gratuitous: false,
+            origin: CaptureOrigin::default(),
         }
     }
 
@@ -4876,15 +5405,18 @@ mod tests {
                         for gratuitous in [false, true] {
                             let arp = Arp {
                                 op,
-                                vlan,
                                 eth_src_mac,
                                 eth_dst_mac,
                                 gratuitous,
+                                origin: CaptureOrigin {
+                                    vlan,
+                                    ..fixtures::origin()
+                                },
                                 ..fixture.clone()
                             };
                             let bytes = bincode::serialize(&arp).unwrap();
                             assert_eq!(bincode::deserialize::<Arp>(&bytes).unwrap(), arp);
-                            // A tuple independently pins the ten fields' serialized order.
+                            // A tuple independently pins the fields' serialized order.
                             let fields = (
                                 arp.start_time,
                                 arp.op,
@@ -4892,10 +5424,10 @@ mod tests {
                                 arp.sender_ip,
                                 arp.target_mac,
                                 arp.target_ip,
-                                arp.vlan,
                                 arp.eth_src_mac,
                                 arp.eth_dst_mac,
                                 arp.gratuitous,
+                                &arp.origin,
                             );
                             assert_eq!(bytes, bincode::serialize(&fields).unwrap());
                         }
@@ -4912,7 +5444,7 @@ mod tests {
                 fixture.clone(),
                 concat!(
                     "1970-01-01T00:00:01.000000001+00:00\t1\t00:0a:bc:de:f0:12\t",
-                    "192.0.2.1\t00:00:00:00:00:00\t192.0.2.2\t-\t-\t-\tfalse",
+                    "192.0.2.1\t00:00:00:00:00:00\t192.0.2.2\t-\t-\tfalse\t-\t-\t-",
                 ),
             ),
             (
@@ -4920,16 +5452,16 @@ mod tests {
                     op: 2,
                     target_mac: [0x10, 0x20, 0x30, 0xab, 0xcd, 0xef],
                     target_ip: fixture.sender_ip,
-                    vlan: Some(4094),
                     eth_src_mac: Some(fixture.sender_mac),
                     eth_dst_mac: Some([0xff; 6]),
                     gratuitous: true,
+                    origin: fixtures::origin(),
                     ..fixture.clone()
                 },
                 concat!(
                     "1970-01-01T00:00:01.000000001+00:00\t2\t00:0a:bc:de:f0:12\t",
-                    "192.0.2.1\t10:20:30:ab:cd:ef\t192.0.2.1\t4094\t",
-                    "00:0a:bc:de:f0:12\tff:ff:ff:ff:ff:ff\ttrue",
+                    "192.0.2.1\t10:20:30:ab:cd:ef\t192.0.2.1\t",
+                    "00:0a:bc:de:f0:12\tff:ff:ff:ff:ff:ff\ttrue\t0000:3b:00.0\t100\t20",
                 ),
             ),
             (
@@ -4937,14 +5469,17 @@ mod tests {
                     op: u16::MAX,
                     sender_ip: "2001:db8::1".parse().unwrap(),
                     target_ip: "2001:db8::2".parse().unwrap(),
-                    vlan: Some(0),
                     eth_src_mac: Some([0; 6]),
+                    origin: CaptureOrigin {
+                        vlan: Some(4094),
+                        ..CaptureOrigin::default()
+                    },
                     ..fixture.clone()
                 },
                 concat!(
                     "1970-01-01T00:00:01.000000001+00:00\t65535\t00:0a:bc:de:f0:12\t",
-                    "2001:db8::1\t00:00:00:00:00:00\t2001:db8::2\t0\t",
-                    "00:00:00:00:00:00\t-\tfalse",
+                    "2001:db8::1\t00:00:00:00:00:00\t2001:db8::2\t",
+                    "00:00:00:00:00:00\t-\tfalse\t-\t-\t4094",
                 ),
             ),
             (
@@ -4955,8 +5490,8 @@ mod tests {
                 },
                 concat!(
                     "1970-01-01T00:00:01.000000001+00:00\t1\t00:0a:bc:de:f0:12\t",
-                    "192.0.2.1\t00:00:00:00:00:00\t192.0.2.2\t-\t-\t",
-                    "ff:ff:ff:ff:ff:ff\ttrue",
+                    "192.0.2.1\t00:00:00:00:00:00\t192.0.2.2\t-\t",
+                    "ff:ff:ff:ff:ff:ff\ttrue\t-\t-\t-",
                 ),
             ),
         ]
@@ -4966,7 +5501,7 @@ mod tests {
     fn test_arp_display_and_response_data() {
         for (arp, expected) in arp_display_cases() {
             assert_eq!(arp.to_string(), expected);
-            assert_eq!(display_fields(&arp).len(), 10);
+            assert_eq!(display_fields(&arp).len(), 12);
             let response = assert_response_envelope(&arp, 2_000_000_002, "arp-sensor");
             assert_eq!(
                 response,
