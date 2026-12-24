@@ -62,7 +62,11 @@ pub struct Conn {
     pub resp_port: u16,
     pub proto: u8,
     pub conn_state: String,
+    /// The time of the first packet in the record, in nanoseconds since the
+    /// Unix epoch (UTC).
     pub start_time: i64,
+    /// The time from the first to the last packet in the record, in
+    /// nanoseconds.
     pub duration: i64,
     pub service: String,
     /// The bytes sent by the originator.
@@ -149,7 +153,8 @@ pub struct DnsQuestion {
     pub name: String,
     /// The raw question type.
     pub qtype: u16,
-    /// The raw QCLASS, preserving the mDNS QU bit (`0x8000`).
+    /// The raw QCLASS, all 16 bits as in the packet. In mDNS, the top bit
+    /// (`0x8000`) is the QU bit.
     pub qclass: u16,
 }
 
@@ -160,7 +165,8 @@ pub struct DnsResourceRecord {
     pub name: String,
     /// The raw RR TYPE (1 for A, 5 for CNAME, 33 for SRV, etc.); 0 when unknown.
     pub rtype: u16,
-    /// The raw RR CLASS, preserving the mDNS cache-flush bit (`0x8000`).
+    /// The raw RR CLASS, all 16 bits as in the packet. In mDNS, the top bit
+    /// (`0x8000`) is the cache-flush bit.
     pub class: u16,
     /// The time to live in seconds.
     pub ttl: u32,
@@ -302,7 +308,11 @@ pub struct Dns {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time of the query, or of the response when the query was not seen,
+    /// in nanoseconds since the Unix epoch (UTC).
     pub start_time: i64,
+    /// The time from the query to its response, in nanoseconds. `0` when there
+    /// is no response or the query was not seen.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -515,7 +525,11 @@ pub struct MalformedDns {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time of the first malformed message in the record, in nanoseconds
+    /// since the Unix epoch (UTC).
     pub start_time: i64,
+    /// The duration in nanoseconds. The sensor does not measure it and always
+    /// writes `0`.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -585,7 +599,11 @@ pub struct Http {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time the HTTP transaction started, in nanoseconds since the Unix
+    /// epoch (UTC).
     pub start_time: i64,
+    /// The time from `start_time` to the end of the transaction, in
+    /// nanoseconds.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -735,7 +753,10 @@ pub struct Rdp {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time the session started, in nanoseconds since the Unix epoch (UTC).
     pub start_time: i64,
+    /// The time from `start_time` to the last packet of the connection, in
+    /// nanoseconds.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -783,7 +804,10 @@ pub struct Smtp {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time the session started, in nanoseconds since the Unix epoch (UTC).
     pub start_time: i64,
+    /// The time from `start_time` to the last packet of the connection, in
+    /// nanoseconds.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -852,7 +876,14 @@ pub struct Ntlm {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time the authentication started, in nanoseconds since the Unix epoch
+    /// (UTC).
+    ///
+    /// In HTTP and LDAP, this is the start of the HTTP transaction or LDAP
+    /// session that carried its first message.
     pub start_time: i64,
+    /// The time from `start_time` to the last packet of the connection, or in
+    /// HTTP to the next request if there is one, in nanoseconds.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -862,6 +893,27 @@ pub struct Ntlm {
     pub username: String,
     pub hostname: String,
     pub domainname: String,
+    /// The text of the last answer the sensor recorded from the server in this
+    /// authentication. Despite the name of the field, it is not a yes or no.
+    ///
+    /// The text depends on the protocol that carried the authentication:
+    ///
+    /// - HTTP: the status code and reason phrase, such as `401 Unauthorized`.
+    ///   Only the answer to the final message is recorded, and only a status of
+    ///   401, 407 or 2xx.
+    /// - LDAP: the result code of the bind response in decimal, followed by `:`
+    ///   and the diagnostic message unless that is empty, such as
+    ///   `49:invalid creds`.
+    /// - SMB: `GSS API/SPNEGO ` followed by the negotiation result: `Accepted`,
+    ///   `Incomplete`, `Reject` or `Invalid`. Only a response that carries this
+    ///   result is recorded.
+    ///
+    /// A record is emitted only for an authentication that the server did not
+    /// accept or whose final message got no recorded answer. In the second case
+    /// the text can be that of an earlier step, such as
+    /// `GSS API/SPNEGO Incomplete` or `14` (SASL bind in progress).
+    ///
+    /// Empty when no answer was recorded.
     pub success: String,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
@@ -908,7 +960,11 @@ pub struct Kerberos {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time of the packet that completed the message, in nanoseconds since
+    /// the Unix epoch (UTC).
     pub start_time: i64,
+    /// The duration in nanoseconds. The sensor does not measure it and always
+    /// writes `0`.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -1018,7 +1074,10 @@ pub struct Ssh {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time the session started, in nanoseconds since the Unix epoch (UTC).
     pub start_time: i64,
+    /// The time from `start_time` to the last packet of the connection, in
+    /// nanoseconds.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -1035,7 +1094,17 @@ pub struct Ssh {
     pub hassh: String,
     pub hassh_server_algorithms: String,
     pub hassh_server: String,
+    /// The server host key algorithms the client offered in its key exchange
+    /// message (`SSH_MSG_KEXINIT`), joined by commas, in the order of the
+    /// packet.
+    ///
+    /// Empty when the sensor did not see that message.
     pub client_shka: String,
+    /// The server host key algorithms the server offered in its key exchange
+    /// message (`SSH_MSG_KEXINIT`), joined by commas, in the order of the
+    /// packet.
+    ///
+    /// Empty when the sensor did not see that message.
     pub server_shka: String,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
@@ -1090,7 +1159,10 @@ pub struct DceRpc {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time the session started, in nanoseconds since the Unix epoch (UTC).
     pub start_time: i64,
+    /// The time from `start_time` to the last packet of the connection, in
+    /// nanoseconds.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -1171,7 +1243,10 @@ pub struct Ftp {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time the session started, in nanoseconds since the Unix epoch (UTC).
     pub start_time: i64,
+    /// The time from `start_time` to the last packet of the connection, in
+    /// nanoseconds.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -1313,7 +1388,10 @@ pub struct Mqtt {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time the session started, in nanoseconds since the Unix epoch (UTC).
     pub start_time: i64,
+    /// The time from `start_time` to the last packet of the connection, in
+    /// nanoseconds.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -1371,7 +1449,10 @@ pub struct Ldap {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time the session started, in nanoseconds since the Unix epoch (UTC).
     pub start_time: i64,
+    /// The time from `start_time` to the last packet of the connection, in
+    /// nanoseconds.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -1442,7 +1523,10 @@ pub struct Tls {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time the session started, in nanoseconds since the Unix epoch (UTC).
     pub start_time: i64,
+    /// The time from `start_time` to the last packet of the connection, in
+    /// nanoseconds.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -1580,6 +1664,11 @@ impl ResponseRangeData for Tls {
 /// any other record, and `encrypted` is `true`. `fid` and every other field from
 /// `dialect` to `server_guid` have their unknown value.
 ///
+/// `path`, `service` and `file_name` are empty, and `file_size`,
+/// `resource_type`, `create_time`, `access_time`, `write_time` and
+/// `change_time` are 0. In all nine, this means "unknown, hidden by the
+/// encryption", not "empty" or "zero".
+///
 /// # Joining records
 ///
 /// One session can use several TCP connections, and several addresses when a
@@ -1633,15 +1722,34 @@ pub struct Smb {
     pub command: u16,
     /// The path of the share. Empty in the record of an open file when the tree
     /// connect was on another connection.
+    ///
+    /// Empty when `encrypted` is `true`, meaning unknown; see
+    /// [Encrypted traffic](#encrypted-traffic).
     pub path: String,
     /// The type of the share. An SMB2 share type is written as the SMB1 text:
     /// `A:` for a disk, `IPC` for a pipe, `LPT1:` for a printer.
     ///
     /// Empty in the record of an open file when the tree connect was on another
     /// connection.
+    ///
+    /// Empty when `encrypted` is `true`, meaning unknown; see
+    /// [Encrypted traffic](#encrypted-traffic).
     pub service: String,
+    /// The name of the file in the open request.
+    ///
+    /// Empty when `encrypted` is `true`, meaning unknown; see
+    /// [Encrypted traffic](#encrypted-traffic).
     pub file_name: String,
+    /// The size of the file in bytes, as reported by the open response.
+    ///
+    /// `0` when `encrypted` is `true`, meaning unknown; see
+    /// [Encrypted traffic](#encrypted-traffic).
     pub file_size: u64,
+    /// The type of the opened resource, as reported by the open response: 0
+    /// file or directory, 1 byte mode pipe, 2 message mode pipe, 3 printer.
+    ///
+    /// `0` when `encrypted` is `true`, meaning unknown; see
+    /// [Encrypted traffic](#encrypted-traffic).
     pub resource_type: u16,
     /// The SMB2 file ID, as the 16 bytes in the packet.
     ///
@@ -1650,9 +1758,31 @@ pub struct Smb {
     ///
     /// Unknown value: all 0, also when the record is not about a file.
     pub fid: [u8; 16],
+    /// The time the file was created, as reported by the open response, in
+    /// units of 100 nanoseconds since 1601-01-01 00:00 UTC (Windows file time).
+    ///
+    /// `0` when `encrypted` is `true`, meaning unknown; see
+    /// [Encrypted traffic](#encrypted-traffic).
     pub create_time: i64,
+    /// The time the file was last accessed, as reported by the open response,
+    /// in units of 100 nanoseconds since 1601-01-01 00:00 UTC (Windows file
+    /// time).
+    ///
+    /// `0` when `encrypted` is `true`, meaning unknown; see
+    /// [Encrypted traffic](#encrypted-traffic).
     pub access_time: i64,
+    /// The time the file was last written, as reported by the open response, in
+    /// units of 100 nanoseconds since 1601-01-01 00:00 UTC (Windows file time).
+    ///
+    /// `0` when `encrypted` is `true`, meaning unknown; see
+    /// [Encrypted traffic](#encrypted-traffic).
     pub write_time: i64,
+    /// The time the file or its attributes last changed, as reported by the
+    /// open response, in units of 100 nanoseconds since 1601-01-01 00:00 UTC
+    /// (Windows file time).
+    ///
+    /// `0` when `encrypted` is `true`, meaning unknown; see
+    /// [Encrypted traffic](#encrypted-traffic).
     pub change_time: i64,
     /// The negotiated dialect. `0x0001` for SMB1.
     ///
@@ -1817,7 +1947,10 @@ pub struct Nfs {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time the session started, in nanoseconds since the Unix epoch (UTC).
     pub start_time: i64,
+    /// The time from `start_time` to the last packet of the connection, in
+    /// nanoseconds.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -1867,7 +2000,10 @@ pub struct Bootp {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time of the message, in nanoseconds since the Unix epoch (UTC).
     pub start_time: i64,
+    /// The duration in nanoseconds. The sensor does not measure it and always
+    /// writes `0`.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -1965,7 +2101,10 @@ pub struct Dhcp {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time of the message, in nanoseconds since the Unix epoch (UTC).
     pub start_time: i64,
+    /// The duration in nanoseconds. The sensor does not measure it and always
+    /// writes `0`.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -2117,7 +2256,11 @@ pub struct Radius {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
+    /// The time of the request, or of the response when the request was not
+    /// seen, in nanoseconds since the Unix epoch (UTC).
     pub start_time: i64,
+    /// The duration in nanoseconds. The sensor does not measure it and always
+    /// writes `0`.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -2190,7 +2333,10 @@ pub struct Icmp {
     pub orig_addr: IpAddr,
     pub resp_addr: IpAddr,
     pub proto: u8,
+    /// The start time of the traffic in the record, in nanoseconds since the
+    /// Unix epoch (UTC).
     pub start_time: i64,
+    /// The duration of the traffic in the record, in nanoseconds.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -2532,8 +2678,8 @@ pub struct Mdns {
 /// A single LLMNR message, including unsolicited announcements.
 ///
 /// The EDNS OPT pseudo-record is carried in `edns`, never in `additionals`.
-/// The shared DNS `qclass` and `class` retain the mDNS QU and cache-flush
-/// bits (`0x8000`).
+/// The 16 bits of the shared DNS `qclass` and `class` are kept as they are in
+/// the packet.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Llmnr {
     /// The packet sender address.
@@ -2552,14 +2698,14 @@ pub struct Llmnr {
     pub trans_id: u16,
     /// The header flags word as carried (QR, opcode, AA/C, TC, T, rcode, etc.).
     pub flags: u16,
-    /// The questions, with raw QCLASS including the mDNS QU bit (`0x8000`).
+    /// The questions, with the 16 bits of QCLASS as in the packet.
     pub questions: Vec<DnsQuestion>,
-    /// The answers, retaining raw CLASS including the cache-flush bit (`0x8000`).
+    /// The answers, with the 16 bits of CLASS as in the packet.
     pub answers: Vec<DnsResourceRecord>,
-    /// The authority records, retaining raw CLASS including the cache-flush bit (`0x8000`).
+    /// The authority records, with the 16 bits of CLASS as in the packet.
     pub authorities: Vec<DnsResourceRecord>,
-    /// The additional records, excluding OPT and retaining the CLASS cache-flush bit
-    /// (`0x8000`).
+    /// The additional records, excluding OPT, with the 16 bits of CLASS as in the
+    /// packet.
     pub additionals: Vec<DnsResourceRecord>,
     /// The EDNS OPT pseudo-record, never duplicated in `additionals`.
     pub edns: Option<DnsEdns>,
