@@ -130,6 +130,23 @@ pub enum RequestStreamRecord {
     EndpointVerdict = 64,
     /// An `Ndp` stream record.
     Ndp = 65,
+
+    // macOS endpoint records, named like the matching `RawEventKind`.
+    /// A `MacosProcessExec` stream record.
+    #[strum(serialize = "endpoint_macos_process_exec")]
+    MacosProcessExec = 66,
+    /// A `MacosProcessExit` stream record.
+    #[strum(serialize = "endpoint_macos_process_exit")]
+    MacosProcessExit = 67,
+    /// A `MacosFile` stream record.
+    #[strum(serialize = "endpoint_macos_file")]
+    MacosFile = 68,
+    /// A `MacosNetwork` stream record.
+    #[strum(serialize = "endpoint_macos_network")]
+    MacosNetwork = 69,
+    /// A `MacosEvent` stream record.
+    #[strum(serialize = "endpoint_macos_event")]
+    MacosEvent = 70,
 }
 
 impl RequestStreamRecord {
@@ -214,6 +231,11 @@ impl RequestStreamRecord {
             RequestStreamRecord::Amsi => Some(RawEventKind::Amsi),
             RequestStreamRecord::EndpointVerdict => Some(RawEventKind::EndpointVerdict),
             RequestStreamRecord::Ndp => Some(RawEventKind::Ndp),
+            RequestStreamRecord::MacosProcessExec => Some(RawEventKind::MacosProcessExec),
+            RequestStreamRecord::MacosProcessExit => Some(RawEventKind::MacosProcessExit),
+            RequestStreamRecord::MacosFile => Some(RawEventKind::MacosFile),
+            RequestStreamRecord::MacosNetwork => Some(RawEventKind::MacosNetwork),
+            RequestStreamRecord::MacosEvent => Some(RawEventKind::MacosEvent),
         }
     }
 }
@@ -533,6 +555,17 @@ fn test_node_stream_record_type() {
         (RequestStreamRecord::Amsi, "endpoint_amsi"),
         (RequestStreamRecord::EndpointVerdict, "endpoint_verdict"),
         (RequestStreamRecord::Ndp, "ndp"),
+        (
+            RequestStreamRecord::MacosProcessExec,
+            "endpoint_macos_process_exec",
+        ),
+        (
+            RequestStreamRecord::MacosProcessExit,
+            "endpoint_macos_process_exit",
+        ),
+        (RequestStreamRecord::MacosFile, "endpoint_macos_file"),
+        (RequestStreamRecord::MacosNetwork, "endpoint_macos_network"),
+        (RequestStreamRecord::MacosEvent, "endpoint_macos_event"),
     ] {
         assert_eq!(RequestStreamRecord::from_str(name).unwrap(), record);
         assert_eq!(record.to_string(), name);
@@ -540,10 +573,10 @@ fn test_node_stream_record_type() {
     }
 
     let all_request_stream_records = RequestStreamRecord::all();
-    assert_eq!(all_request_stream_records.len(), 58);
+    assert_eq!(all_request_stream_records.len(), 63);
     assert_eq!(
         all_request_stream_records.last(),
-        Some(&RequestStreamRecord::Ndp)
+        Some(&RequestStreamRecord::MacosEvent)
     );
     assert_eq!(
         all_request_stream_records.first(),
@@ -650,6 +683,11 @@ mod tests {
             RequestStreamRecord::Amsi,
             RequestStreamRecord::EndpointVerdict,
             RequestStreamRecord::Ndp,
+            RequestStreamRecord::MacosProcessExec,
+            RequestStreamRecord::MacosProcessExit,
+            RequestStreamRecord::MacosFile,
+            RequestStreamRecord::MacosNetwork,
+            RequestStreamRecord::MacosEvent,
         ];
         let tail = all
             .get(all.len() - host_kinds.len()..)
@@ -808,6 +846,26 @@ mod tests {
                 Some(RawEventKind::EndpointVerdict),
             ),
             (RequestStreamRecord::Ndp, Some(RawEventKind::Ndp)),
+            (
+                RequestStreamRecord::MacosProcessExec,
+                Some(RawEventKind::MacosProcessExec),
+            ),
+            (
+                RequestStreamRecord::MacosProcessExit,
+                Some(RawEventKind::MacosProcessExit),
+            ),
+            (
+                RequestStreamRecord::MacosFile,
+                Some(RawEventKind::MacosFile),
+            ),
+            (
+                RequestStreamRecord::MacosNetwork,
+                Some(RawEventKind::MacosNetwork),
+            ),
+            (
+                RequestStreamRecord::MacosEvent,
+                Some(RawEventKind::MacosEvent),
+            ),
         ];
 
         // Every variant must have exactly one expected entry, so a variant
@@ -906,6 +964,11 @@ mod tests {
             (RequestStreamRecord::Amsi, 63, [55, 0, 0, 0]),
             (RequestStreamRecord::EndpointVerdict, 64, [56, 0, 0, 0]),
             (RequestStreamRecord::Ndp, 65, [57, 0, 0, 0]),
+            (RequestStreamRecord::MacosProcessExec, 66, [58, 0, 0, 0]),
+            (RequestStreamRecord::MacosProcessExit, 67, [59, 0, 0, 0]),
+            (RequestStreamRecord::MacosFile, 68, [60, 0, 0, 0]),
+            (RequestStreamRecord::MacosNetwork, 69, [61, 0, 0, 0]),
+            (RequestStreamRecord::MacosEvent, 70, [62, 0, 0, 0]),
         ];
         assert_eq!(RequestStreamRecord::all().len(), expected.len());
         for (record, number, bytes) in expected {
