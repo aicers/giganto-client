@@ -86,8 +86,8 @@ pub struct MacosProcessExec {
 impl Display for MacosProcessExec {
     /// Writes one tab-separated column per field, then the header's columns.
     ///
-    /// `args` is a JSON array, so tabs and line breaks in it are JSON-escaped
-    /// rather than replaced with spaces.
+    /// `args` is a JSON array, which keeps the argument boundaries. As in the
+    /// other columns, tabs and line breaks in it are replaced with spaces.
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
@@ -102,7 +102,7 @@ impl Display for MacosProcessExec {
             to_string_or_empty(self.user_id),
             optional_str_or_default(self.user.as_deref()),
             optional_str_or_default(self.command_line.as_deref()),
-            display_json_list(&self.args)?,
+            display_args(&self.args)?,
             to_string_or_empty(self.args_truncated),
             optional_str_or_default(self.current_directory.as_deref()),
             optional_str_or_default(self.script_path.as_deref()),
@@ -120,6 +120,18 @@ impl Display for MacosProcessExec {
             self.endpoint,
         )
     }
+}
+
+/// Formats arguments as a JSON array, or `-` when there are none.
+///
+/// Tabs and line breaks in an argument are replaced with spaces. An empty
+/// argument stays an empty string, unlike with [`sanitize_csv_field`].
+fn display_args(args: &[String]) -> Result<String, std::fmt::Error> {
+    let args: Vec<_> = args
+        .iter()
+        .map(|arg| arg.replace(['\t', '\n', '\r'], " "))
+        .collect();
+    display_json_list(&args)
 }
 
 impl ResponseRangeData for MacosProcessExec {
@@ -594,7 +606,7 @@ mod tests {
                 &["exec"],
                 &[
                     "tool a b c d",
-                    r#"["tool","a\tb","c\r\nd","","say \"hi\""]"#,
+                    r#"["tool","a b","c  d","","say \"hi\""]"#,
                     "false",
                     "/tmp",
                     "/tmp/run.sh",
@@ -621,7 +633,7 @@ mod tests {
         let column = line.split('\t').nth(9).unwrap();
         assert_eq!(
             serde_json::from_str::<Vec<String>>(column).unwrap(),
-            record.args
+            ["tool", "a b", "c  d", "", "say \"hi\""]
         );
     }
 
