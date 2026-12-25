@@ -4,6 +4,17 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.41.0](https://github.com/aicers/giganto-client/compare/0.40.0...0.41.0) - 2026-12-25
+
+### Added
+
+- [**breaking**] number the parts of FTP and NFS connections and count the entries left out of DCE/RPC, LDAP, MQTT and HTTP lists ([#396](https://github.com/aicers/giganto-client/pull/396))
+- [**breaking**] let sensors announce where their packets are stored and request PCAP from those sensors across Giganto nodes ([#392](https://github.com/aicers/giganto-client/pull/392))
+
+### Other
+
+- describe the meaning and units of unclear network event fields ([#393](https://github.com/aicers/giganto-client/pull/393))
+
 ## [0.40.0](https://github.com/aicers/giganto-client/compare/0.39.0...0.40.0) - 2026-12-24
 
 ### Added
