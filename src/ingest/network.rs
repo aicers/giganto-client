@@ -686,6 +686,21 @@ pub struct Http {
     ///
     /// Unknown value: an empty string at the position of the file.
     pub file_sha256: Vec<String>,
+    /// The number of entries left out at the end of each of `filenames`,
+    /// `mime_types` and `file_sha256`.
+    ///
+    /// When it is not 0, the lists hold the first entries in their order, and
+    /// this is the number of entries that followed them. The three lists end at
+    /// the same position, so entries at the same position still belong
+    /// together.
+    ///
+    /// 0 means that no entry was left out at the end. It does not mean that the
+    /// lists show everything in the traffic: the producer decides what it lists
+    /// at all. The producer supplies the count; giganto-client neither computes
+    /// nor validates it.
+    ///
+    /// Unknown value: `0`.
+    pub omitted_files: u64,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -694,7 +709,7 @@ impl Display for Http {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -733,6 +748,7 @@ impl Display for Http {
             sanitize_csv_field(&self.accept_language),
             sanitize_csv_field(&self.pragma),
             vec_to_string_or_default(&self.file_sha256),
+            self.omitted_files,
             self.origin,
         )
     }
@@ -1170,6 +1186,34 @@ pub struct DceRpc {
     pub resp_l2_bytes: u64,
     pub context: Vec<DceRpcContext>,
     pub request: Vec<String>,
+    /// The number of entries left out at the end of `context`.
+    ///
+    /// When it is not 0, `context` holds the first entries in their order, and
+    /// this is the number of entries that followed them. `request` is counted
+    /// separately, in `omitted_requests`, so a request can name a context ID
+    /// that is not in `context`.
+    ///
+    /// 0 means that no entry was left out at the end. It does not mean that the
+    /// list shows everything in the traffic: the producer decides what it lists
+    /// at all. The producer supplies the count; giganto-client neither computes
+    /// nor validates it.
+    ///
+    /// Unknown value: `0`.
+    pub omitted_contexts: u64,
+    /// The number of entries left out at the end of `request`.
+    ///
+    /// When it is not 0, `request` holds the first entries in their order, and
+    /// this is the number of entries that followed them. `context` is counted
+    /// separately, in `omitted_contexts`, so a request can name a context ID
+    /// that is not in `context`.
+    ///
+    /// 0 means that no entry was left out at the end. It does not mean that the
+    /// list shows everything in the traffic: the producer decides what it lists
+    /// at all. The producer supplies the count; giganto-client neither computes
+    /// nor validates it.
+    ///
+    /// Unknown value: `0`.
+    pub omitted_requests: u64,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -1191,7 +1235,7 @@ impl Display for DceRpc {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1205,6 +1249,8 @@ impl Display for DceRpc {
             self.resp_l2_bytes,
             vec_to_string_or_default(&self.context),
             vec_to_string_or_default(&self.request),
+            self.omitted_contexts,
+            self.omitted_requests,
             self.origin,
         )
     }
@@ -1236,6 +1282,55 @@ impl ResponseRangeData for DceRpc {
     }
 }
 
+/// The record of an FTP connection, or of one part of it.
+///
+/// # Parts of a connection
+///
+/// A connection has one record, with `part` 1, unless the producer writes it in
+/// parts. A producer can start a new part while the connection is open, or when
+/// a TCP connection goes on after a rest, as described for [`Conn::continued`].
+/// The producer applies the rules below; giganto-client neither computes nor
+/// validates the values.
+///
+/// - Each part covers its own span. `start_time` is the time of the first packet
+///   in the record, and `duration` the time from the first to the last packet in
+///   the record. The packet and byte counts and the lists cover only that span.
+/// - Packet and byte counts are never repeated, so they can be added up over the
+///   parts. `duration` cannot, because the time between parts is in none of
+///   them.
+/// - `part` numbers the records written, so the first one written is 1. A
+///   producer may write no record for a span with nothing to list. Such a span
+///   takes no number, and its packets are in no part.
+/// - The addresses, the ports, `proto` and `origin` are repeated in every part.
+/// - The last part is not marked.
+/// - Every command is in exactly one part, and the parts keep the order of the
+///   commands. A command is listed with what was known when its part was written,
+///   and its `time` can lie before the `start_time` of the part.
+/// - `user` and `password` are the last ones sent during the part, each empty if
+///   none was, so either can be filled alone. A login is therefore not repeated
+///   in the parts after it. [`FtpCommand::user`] still names the user of a
+///   command, if known.
+///
+/// Only a record with `part` 1 counts as a connection. A connection that the
+/// producer no longer remembers after a rest starts again at 1 and counts again,
+/// and so does a UDP flow after a rest.
+///
+/// A part written while the connection was open has no counterpart in [`Conn`],
+/// so a `part` above 1 does not mean that [`Conn::continued`] is `true`.
+///
+/// ## Finding the part before
+///
+/// A record with `part` 1 has no part before it. For any other record, take the
+/// nearest earlier record, by `start_time`, of the same sensor with the same
+/// addresses, ports, `proto` and `origin`:
+///
+/// - If its `part` is one lower, it is the part before.
+/// - If its `part` is lower by more, parts between them are missing.
+/// - If its `part` is equal or higher, or there is no such record, the part
+///   before is missing.
+///
+/// When part 1 of a connection is missing, its next part can be mistaken for the
+/// continuation of an earlier connection on the same ports.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Ftp {
     pub orig_addr: IpAddr,
@@ -1243,18 +1338,33 @@ pub struct Ftp {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
-    /// The time the session started, in nanoseconds since the Unix epoch (UTC).
+    /// The time of the first packet in the record, in nanoseconds since the
+    /// Unix epoch (UTC).
     pub start_time: i64,
-    /// The time from `start_time` to the last packet of the connection, in
+    /// The time from the first to the last packet in the record, in
     /// nanoseconds.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
     pub orig_l2_bytes: u64,
     pub resp_l2_bytes: u64,
+    /// The last user name sent during the part. Empty if none was, even when
+    /// `password` is filled.
+    ///
+    /// A login is not repeated in the parts after it. [`FtpCommand::user`] still
+    /// names the user of a command, if known.
     pub user: String,
+    /// The last password sent during the part. Empty if none was, even when
+    /// `user` is filled.
+    ///
+    /// A login is not repeated in the parts after it.
     pub password: String,
     pub commands: Vec<FtpCommand>,
+    /// The number of this record among the records of its connection, starting
+    /// at 1; see [Parts of a connection](#parts-of-a-connection).
+    ///
+    /// Unknown value: `1`.
+    pub part: u32,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -1313,7 +1423,7 @@ impl Display for Ftp {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1328,6 +1438,7 @@ impl Display for Ftp {
             sanitize_csv_field(&self.user),
             sanitize_csv_field(&self.password),
             vec_to_string_or_default(&self.commands),
+            self.part,
             self.origin,
         )
     }
@@ -1403,6 +1514,20 @@ pub struct Mqtt {
     pub connack_reason: u8,
     pub subscribe: Vec<String>,
     pub suback_reason: Vec<u8>,
+    /// The number of entries left out at the end of each of `subscribe` and
+    /// `suback_reason`.
+    ///
+    /// When it is not 0, the lists hold the first entries in their order, and
+    /// this is the number of entries that followed them. Both lists end at the
+    /// same position, so entries at the same position still belong together.
+    ///
+    /// 0 means that no entry was left out at the end. It does not mean that the
+    /// lists show everything in the traffic: the producer decides what it lists
+    /// at all. The producer supplies the count; giganto-client neither computes
+    /// nor validates it.
+    ///
+    /// Unknown value: `0`.
+    pub omitted_subscriptions: u64,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -1411,7 +1536,7 @@ impl Display for Mqtt {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1429,6 +1554,7 @@ impl Display for Mqtt {
             self.connack_reason,
             vec_to_string_or_default(&self.subscribe),
             vec_to_string_or_default(&self.suback_reason),
+            self.omitted_subscriptions,
             self.origin,
         )
     }
@@ -1470,6 +1596,21 @@ pub struct Ldap {
     ///
     /// Unknown value: empty.
     pub times: Vec<i64>,
+    /// The number of entries left out at the end of each of `opcode`, `result`,
+    /// `diagnostic_message`, `object`, `argument` and `times`.
+    ///
+    /// When it is not 0, the lists hold the first entries in their order, and
+    /// this is the number of entries that followed them. The six lists end at
+    /// the same position, so entries at the same position still belong
+    /// together.
+    ///
+    /// 0 means that no entry was left out at the end. It does not mean that the
+    /// lists show everything in the traffic: the producer decides what it lists
+    /// at all. The producer supplies the count; giganto-client neither computes
+    /// nor validates it.
+    ///
+    /// Unknown value: `0`.
+    pub omitted_operations: u64,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -1483,7 +1624,7 @@ impl Display for Ldap {
             .collect();
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1503,6 +1644,7 @@ impl Display for Ldap {
             vec_to_string_or_default(&self.object),
             vec_to_string_or_default(&self.argument),
             vec_to_string_or_default(&times),
+            self.omitted_operations,
             self.origin,
         )
     }
@@ -1940,6 +2082,50 @@ impl ResponseRangeData for Smb {
     }
 }
 
+/// The record of an NFS connection, or of one part of it.
+///
+/// # Parts of a connection
+///
+/// A connection has one record, with `part` 1, unless the producer writes it in
+/// parts. A producer can start a new part while the connection is open, or when
+/// a TCP connection goes on after a rest, as described for [`Conn::continued`].
+/// The producer applies the rules below; giganto-client neither computes nor
+/// validates the values.
+///
+/// - Each part covers its own span. `start_time` is the time of the first packet
+///   in the record, and `duration` the time from the first to the last packet in
+///   the record. The packet and byte counts and the lists cover only that span.
+/// - Packet and byte counts are never repeated, so they can be added up over the
+///   parts. `duration` cannot, because the time between parts is in none of
+///   them.
+/// - `part` numbers the records written, so the first one written is 1. A
+///   producer may write no record for a span with nothing to list. Such a span
+///   takes no number, and its packets are in no part.
+/// - The addresses, the ports, `proto` and `origin` are repeated in every part.
+/// - The last part is not marked.
+/// - A file is at most once in each list of a part. It can be in both lists and
+///   in several parts.
+///
+/// Only a record with `part` 1 counts as a connection. A connection that the
+/// producer no longer remembers after a rest starts again at 1 and counts again,
+/// and so does a UDP flow after a rest.
+///
+/// A part written while the connection was open has no counterpart in [`Conn`],
+/// so a `part` above 1 does not mean that [`Conn::continued`] is `true`.
+///
+/// ## Finding the part before
+///
+/// A record with `part` 1 has no part before it. For any other record, take the
+/// nearest earlier record, by `start_time`, of the same sensor with the same
+/// addresses, ports, `proto` and `origin`:
+///
+/// - If its `part` is one lower, it is the part before.
+/// - If its `part` is lower by more, parts between them are missing.
+/// - If its `part` is equal or higher, or there is no such record, the part
+///   before is missing.
+///
+/// When part 1 of a connection is missing, its next part can be mistaken for the
+/// continuation of an earlier connection on the same ports.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Nfs {
     pub orig_addr: IpAddr,
@@ -1947,9 +2133,10 @@ pub struct Nfs {
     pub resp_addr: IpAddr,
     pub resp_port: u16,
     pub proto: u8,
-    /// The time the session started, in nanoseconds since the Unix epoch (UTC).
+    /// The time of the first packet in the record, in nanoseconds since the
+    /// Unix epoch (UTC).
     pub start_time: i64,
-    /// The time from `start_time` to the last packet of the connection, in
+    /// The time from the first to the last packet in the record, in
     /// nanoseconds.
     pub duration: i64,
     pub orig_pkts: u64,
@@ -1958,6 +2145,11 @@ pub struct Nfs {
     pub resp_l2_bytes: u64,
     pub read_files: Vec<String>,
     pub write_files: Vec<String>,
+    /// The number of this record among the records of its connection, starting
+    /// at 1; see [Parts of a connection](#parts-of-a-connection).
+    ///
+    /// Unknown value: `1`.
+    pub part: u32,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -1966,7 +2158,7 @@ impl Display for Nfs {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1980,6 +2172,7 @@ impl Display for Nfs {
             self.resp_l2_bytes,
             vec_to_string_or_default(&self.read_files),
             vec_to_string_or_default(&self.write_files),
+            self.part,
             self.origin,
         )
     }
@@ -3461,6 +3654,7 @@ mod tests {
                 accept_language: String::new(),
                 pragma: String::new(),
                 file_sha256: vec![],
+                omitted_files: 9,
                 origin: origin(),
             }
         }
@@ -3637,6 +3831,8 @@ mod tests {
                     reason: 0,
                 }],
                 request: vec!["0:0".to_string()],
+                omitted_contexts: 3,
+                omitted_requests: 5,
                 origin: origin(),
             }
         }
@@ -3752,6 +3948,7 @@ mod tests {
                     file_sha256: SHA256_A.to_string(),
                     user: "ftp_user".to_string(),
                 }],
+                part: 2,
                 origin: origin(),
             }
         }
@@ -3775,6 +3972,7 @@ mod tests {
                 connack_reason: 0,
                 subscribe: vec!["/topic".to_string()],
                 suback_reason: vec![0],
+                omitted_subscriptions: 6,
                 origin: origin(),
             }
         }
@@ -3800,6 +3998,7 @@ mod tests {
                 object: vec!["cn=users,dc=example,dc=com".to_string()],
                 argument: vec!["arg".to_string()],
                 times: vec![8_000],
+                omitted_operations: 8,
                 origin: origin(),
             }
         }
@@ -3819,6 +4018,7 @@ mod tests {
                 resp_l2_bytes: 1_800,
                 read_files: vec!["/mnt/share/read.txt".to_string()],
                 write_files: vec!["/mnt/share/write.txt".to_string()],
+                part: 4,
                 origin: origin(),
             }
         }
@@ -4130,19 +4330,19 @@ mod tests {
             fixtures::conn() => 18,
             fixtures::dns() => 27,
             fixtures::malformed_dns() => 23,
-            fixtures::http() => 38,
+            fixtures::http() => 39,
             fixtures::rdp() => 12,
             fixtures::smtp() => 19,
             fixtures::ntlm() => 16,
             fixtures::kerberos() => 25,
             fixtures::ssh() => 24,
-            fixtures::dcerpc() => 13,
-            fixtures::ftp() => 14,
-            fixtures::mqtt() => 17,
-            fixtures::ldap() => 19,
+            fixtures::dcerpc() => 15,
+            fixtures::ftp() => 15,
+            fixtures::mqtt() => 18,
+            fixtures::ldap() => 20,
             fixtures::tls() => 33,
             fixtures::smb() => 39,
-            fixtures::nfs() => 13,
+            fixtures::nfs() => 14,
             fixtures::bootp() => 22,
             fixtures::dhcp(vec![]) => 42,
             fixtures::radius() => 36,
@@ -4811,7 +5011,7 @@ mod tests {
         let csv_output = format!("{http}");
         let fields: Vec<&str> = csv_output.split('\t').collect();
 
-        assert_eq!(fields.len(), 41);
+        assert_eq!(fields.len(), 42);
         assert_eq!(fields[16], "Mozilla/5.0 (Windows NT 10.0; Win64)");
         assert!(!fields[16].contains('\n'));
         assert!(!fields[16].contains('\r'));
@@ -4834,7 +5034,7 @@ mod tests {
         let csv_output = format!("{http}");
         let fields: Vec<&str> = csv_output.split('\t').collect();
 
-        assert_eq!(fields.len(), 41);
+        assert_eq!(fields.len(), 42);
         assert_eq!(fields[16], "-");
         assert_eq!(fields[29], "-");
     }
@@ -4855,7 +5055,7 @@ mod tests {
         };
 
         let fields = response_fields(&http, 1000, "http-sensor");
-        assert_eq!(fields.len(), 43);
+        assert_eq!(fields.len(), 44);
         assert_eq!(fields[0], fmt_time(1_000));
         assert_eq!(fields[1], "http-sensor");
         assert_eq!(fields[2], "127.0.0.1");
@@ -4891,7 +5091,7 @@ mod tests {
         let http = http_with_request_headers();
 
         let fields = display_fields(&http);
-        assert_eq!(fields.len(), 41);
+        assert_eq!(fields.len(), 42);
         assert_field_values(
             &fields,
             &[
@@ -4922,7 +5122,7 @@ mod tests {
         };
 
         let fields = display_fields(&http);
-        assert_eq!(fields.len(), 41);
+        assert_eq!(fields.len(), 42);
         assert_placeholder_fields(&fields, &[31, 32, 33, 34, 35, 36]);
     }
 
@@ -4939,7 +5139,7 @@ mod tests {
         };
 
         let fields = display_fields(&http);
-        assert_eq!(fields.len(), 41);
+        assert_eq!(fields.len(), 42);
         assert_field_values(
             &fields,
             &[
@@ -4961,7 +5161,7 @@ mod tests {
         let http = http_with_request_headers();
 
         let fields = response_fields(&http, 1_000, "http-sensor");
-        assert_eq!(fields.len(), 43);
+        assert_eq!(fields.len(), 44);
         assert_eq!(fields[0], fmt_time(1_000));
         assert_eq!(fields[1], "http-sensor");
         assert_field_values(
@@ -5432,7 +5632,7 @@ mod tests {
         let dcerpc = fixtures::dcerpc();
 
         let display = display_fields(&dcerpc);
-        assert_eq!(display.len(), 16);
+        assert_eq!(display.len(), 18);
         assert_field_values(
             &display,
             &[
@@ -5445,7 +5645,7 @@ mod tests {
         );
 
         let fields = response_fields(&dcerpc, 1000, "dcerpc-sensor");
-        assert_eq!(fields.len(), 18);
+        assert_eq!(fields.len(), 20);
         assert_field_values(
             &fields,
             &[
@@ -5469,7 +5669,7 @@ mod tests {
         };
 
         let fields = display_fields(&dcerpc);
-        assert_eq!(fields.len(), 16);
+        assert_eq!(fields.len(), 18);
         assert_field_values(&fields, &[(11, "-"), (12, "-")]);
     }
 
@@ -5478,7 +5678,7 @@ mod tests {
         let ftp = fixtures::ftp();
 
         let fields = response_fields(&ftp, 6_000, "ftp-sensor");
-        assert_eq!(fields.len(), 19);
+        assert_eq!(fields.len(), 20);
         assert_eq!(fields[1], "ftp-sensor");
         assert_eq!(fields[13], "ftp_user");
         assert_eq!(fields[14], "ftp_pass");
@@ -5497,7 +5697,7 @@ mod tests {
         let mqtt = fixtures::mqtt();
 
         let fields = response_fields(&mqtt, 7_000, "mqtt-sensor");
-        assert_eq!(fields.len(), 22);
+        assert_eq!(fields.len(), 23);
         assert_field_values(
             &fields,
             &[
@@ -5522,7 +5722,7 @@ mod tests {
         let ldap = fixtures::ldap();
 
         let fields = response_fields(&ldap, 8_000, "ldap-sensor");
-        assert_eq!(fields.len(), 24);
+        assert_eq!(fields.len(), 25);
         assert_eq!(fields[1], "ldap-sensor");
         assert_eq!(fields[13], "1");
         assert_eq!(fields[14], "3");
@@ -5790,7 +5990,7 @@ mod tests {
         let nfs = fixtures::nfs();
 
         let fields = response_fields(&nfs, 11_000, "nfs-sensor");
-        assert_eq!(fields.len(), 18);
+        assert_eq!(fields.len(), 19);
         assert_eq!(fields[1], "nfs-sensor");
         assert_eq!(fields[13], "/mnt/share/read.txt");
         assert_eq!(fields[14], "/mnt/share/write.txt");
@@ -6297,7 +6497,7 @@ mod tests {
         };
 
         let fields = display_fields(&ftp);
-        assert_eq!(fields.len(), 17);
+        assert_eq!(fields.len(), 18);
         assert_placeholder_fields(&fields, &[11, 12, 13]);
     }
 
@@ -6312,7 +6512,7 @@ mod tests {
         };
 
         let fields = display_fields(&mqtt);
-        assert_eq!(fields.len(), 20);
+        assert_eq!(fields.len(), 21);
         assert_placeholder_fields(&fields, &[11, 13, 15, 16]);
     }
 
@@ -6328,7 +6528,7 @@ mod tests {
         };
 
         let fields = display_fields(&ldap);
-        assert_eq!(fields.len(), 22);
+        assert_eq!(fields.len(), 23);
         assert_placeholder_fields(&fields, &[13, 14, 15, 16, 17]);
     }
 
@@ -6341,7 +6541,7 @@ mod tests {
         };
 
         let fields = display_fields(&nfs);
-        assert_eq!(fields.len(), 16);
+        assert_eq!(fields.len(), 17);
         assert_placeholder_fields(&fields, &[11, 12]);
     }
 
@@ -6588,8 +6788,8 @@ mod tests {
                 file_sha256: hashes.iter().map(ToString::to_string).collect(),
                 ..fixtures::http()
             };
-            let new_fields = bincode::serialize(hashes).unwrap();
-            assert_new_fields(&http, &new_fields, &existing, &[&column]);
+            let new_fields = bincode::serialize(&(hashes, 9_u64)).unwrap();
+            assert_new_fields(&http, &new_fields, &existing, &[&column, "9"]);
             if !hashes.is_empty() {
                 assert_eq!(column.split(',').collect::<Vec<_>>(), hashes);
             }
@@ -6629,8 +6829,8 @@ mod tests {
                 times: times.to_vec(),
                 ..fixtures::ldap()
             };
-            let new_fields = bincode::serialize(times).unwrap();
-            assert_new_fields(&ldap, &new_fields, existing, &[column]);
+            let new_fields = bincode::serialize(&(times, 8_u64)).unwrap();
+            assert_new_fields(&ldap, &new_fields, existing, &[column, "8"]);
         }
     }
 
@@ -6790,12 +6990,12 @@ mod tests {
                 format!("{filled_text},{unknown_text}"),
             ),
         ] {
-            let new_fields = bincode::serialize(&commands).unwrap();
+            let new_fields = bincode::serialize(&(&commands, 2_u32)).unwrap();
             let ftp = Ftp {
                 commands,
                 ..fixtures::ftp()
             };
-            assert_new_fields(&ftp, &new_fields, prefix, &[&column]);
+            assert_new_fields(&ftp, &new_fields, prefix, &[&column, "2"]);
         }
     }
 
@@ -6839,7 +7039,7 @@ mod tests {
                 ..fixtures::ftp()
             };
             let fields = display_fields(&ftp);
-            assert_eq!(fields.len(), 17);
+            assert_eq!(fields.len(), 18);
             let split = split_ftp_commands(&fields[13]);
             assert_eq!(split.len(), ftp.commands.len());
             for (elements, command) in split.iter().zip(&ftp.commands) {
@@ -6882,5 +7082,116 @@ mod tests {
         let raw = bincode::serialize(value).unwrap();
         let raw_count = bytes.windows(raw.len()).filter(|w| *w == raw).count();
         assert_eq!(raw_count, 3);
+    }
+
+    /// The largest value of a count and its column.
+    const MAX_COUNT: (u64, &str) = (u64::MAX, "18446744073709551615");
+
+    /// Values of `part` and their columns: the unknown value, then filled ones.
+    const PARTS: [(u32, &str); 3] = [(1, "1"), (2, "2"), (u32::MAX, "4294967295")];
+
+    #[test]
+    fn test_ftp_part() {
+        let existing = format!(
+            "203.0.113.10\t21\t203.0.113.11\t21\t6\t1970-01-01T00:00:00.000006+00:00\t\
+             30\t7\t8\t700\t800\tftp_user\tftp_pass\t{}",
+            ftp_command()
+        );
+        for (part, column) in PARTS {
+            let ftp = Ftp {
+                part,
+                ..fixtures::ftp()
+            };
+            let new_fields = bincode::serialize(&part).unwrap();
+            assert_new_fields(&ftp, &new_fields, &existing, &[column]);
+        }
+    }
+
+    #[test]
+    fn test_nfs_part() {
+        let existing = "198.51.100.20\t2049\t198.51.100.21\t2049\t6\t\
+            1970-01-01T00:00:00.000011+00:00\t75\t17\t18\t1700\t1800\t/mnt/share/read.txt\t\
+            /mnt/share/write.txt";
+        for (part, column) in PARTS {
+            let nfs = Nfs {
+                part,
+                ..fixtures::nfs()
+            };
+            let new_fields = bincode::serialize(&part).unwrap();
+            assert_new_fields(&nfs, &new_fields, existing, &[column]);
+        }
+    }
+
+    #[test]
+    fn test_dcerpc_omitted_counts() {
+        let existing = "127.0.0.1\t1234\t127.0.0.1\t135\t6\t1970-01-01T00:00:00.000001+00:00\t\
+            100\t1\t1\t100\t100\t\
+            (0,0883AFE11F5DC91191A408002B14A0FA,3,0,045D888AEB1CC9119FE808002B104860,2,0,0,0)\t0:0";
+        // The two counts differ in every filled case, so that they cannot be swapped.
+        for (contexts, requests) in [
+            ((0, "0"), (0, "0")),
+            ((3, "3"), (5, "5")),
+            ((0, "0"), MAX_COUNT),
+            (MAX_COUNT, (0, "0")),
+        ] {
+            let dcerpc = DceRpc {
+                omitted_contexts: contexts.0,
+                omitted_requests: requests.0,
+                ..fixtures::dcerpc()
+            };
+            let new_fields = bincode::serialize(&(contexts.0, requests.0)).unwrap();
+            assert_new_fields(&dcerpc, &new_fields, existing, &[contexts.1, requests.1]);
+        }
+    }
+
+    #[test]
+    fn test_ldap_omitted_operations() {
+        let existing = "198.51.100.10\t389\t198.51.100.11\t389\t6\t\
+            1970-01-01T00:00:00.000008+00:00\t45\t11\t12\t1100\t1200\t1\t3\tbindRequest\t\
+            success\tdiagnostic\tcn=users,dc=example,dc=com\targ\t\
+            1970-01-01T00:00:00.000008+00:00";
+        for (omitted_operations, column) in [(0, "0"), (8, "8"), MAX_COUNT] {
+            let ldap = Ldap {
+                omitted_operations,
+                ..fixtures::ldap()
+            };
+            let new_fields = bincode::serialize(&omitted_operations).unwrap();
+            assert_new_fields(&ldap, &new_fields, existing, &[column]);
+        }
+    }
+
+    #[test]
+    fn test_mqtt_omitted_subscriptions() {
+        let existing = "192.0.2.10\t1883\t192.0.2.11\t1883\t6\t\
+            1970-01-01T00:00:00.000007+00:00\t40\t9\t10\t900\t1000\tMQTT\t5\tclient-id\t0\t\
+            /topic\t0";
+        for (omitted_subscriptions, column) in [(0, "0"), (6, "6"), MAX_COUNT] {
+            let mqtt = Mqtt {
+                omitted_subscriptions,
+                ..fixtures::mqtt()
+            };
+            let new_fields = bincode::serialize(&omitted_subscriptions).unwrap();
+            assert_new_fields(&mqtt, &new_fields, existing, &[column]);
+        }
+    }
+
+    #[test]
+    fn test_http_omitted_files() {
+        let existing = format!(
+            "192.168.1.1\t80\t192.168.1.2\t443\t6\t1970-01-01T00:00:01+00:00\t0\t1\t1\t100\t\
+             200\tGET\texample.com\t/path\t-\t1.1\tMozilla\t100\t200\t200\tOK\t-\t-\t-\t-\t\
+             text/html\t-\ta.txt\ttext/plain\t-\t-\t-\t-\t-\t-\t-\t-\t{SHA256_A}"
+        );
+        for (omitted_files, column) in [(0, "0"), (9, "9"), MAX_COUNT] {
+            let http = Http {
+                filenames: vec!["a.txt".to_string()],
+                mime_types: vec!["text/plain".to_string()],
+                file_sha256: vec![SHA256_A.to_string()],
+                omitted_files,
+                ..fixtures::http()
+            };
+            let new_fields = bincode::serialize(&omitted_files).unwrap();
+            assert_new_fields(&http, &new_fields, &existing, &[column]);
+        }
     }
 }
