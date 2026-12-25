@@ -130,6 +130,25 @@ pub enum RawEventKind {
     EndpointVerdict = 86,
     /// An `Ndp` raw record.
     Ndp = 77,
+
+    // macOS endpoint records. The names are set explicitly so that the names
+    // without the `endpoint_` prefix stay available as log kinds.
+    /// A macOS process execution or fork.
+    #[strum(serialize = "endpoint_macos_process_exec")]
+    MacosProcessExec = 87,
+    /// A macOS process exit.
+    #[strum(serialize = "endpoint_macos_process_exit")]
+    MacosProcessExit = 88,
+    /// A macOS file creation, rename or deletion.
+    #[strum(serialize = "endpoint_macos_file")]
+    MacosFile = 89,
+    /// A macOS network connection or disconnection.
+    #[strum(serialize = "endpoint_macos_network")]
+    MacosNetwork = 90,
+    /// Any other macOS endpoint event, such as a mount, a login or a unified log
+    /// entry.
+    #[strum(serialize = "endpoint_macos_event")]
+    MacosEvent = 91,
 }
 
 #[test]
@@ -391,6 +410,36 @@ fn test_fixed_record_kinds_wire_contract() {
             [63, 0, 0, 0],
         ),
         (RawEventKind::Ndp, 77, &["ndp"], [64, 0, 0, 0]),
+        (
+            RawEventKind::MacosProcessExec,
+            87,
+            &["endpoint_macos_process_exec"],
+            [65, 0, 0, 0],
+        ),
+        (
+            RawEventKind::MacosProcessExit,
+            88,
+            &["endpoint_macos_process_exit"],
+            [66, 0, 0, 0],
+        ),
+        (
+            RawEventKind::MacosFile,
+            89,
+            &["endpoint_macos_file"],
+            [67, 0, 0, 0],
+        ),
+        (
+            RawEventKind::MacosNetwork,
+            90,
+            &["endpoint_macos_network"],
+            [68, 0, 0, 0],
+        ),
+        (
+            RawEventKind::MacosEvent,
+            91,
+            &["endpoint_macos_event"],
+            [69, 0, 0, 0],
+        ),
     ];
     let mut numbers = HashSet::new();
     let mut names_seen = HashSet::new();
@@ -402,12 +451,24 @@ fn test_fixed_record_kinds_wire_contract() {
             assert!(names_seen.insert(name), "duplicate kind name {name}");
             assert_eq!(RawEventKind::from_str(name).unwrap(), kind);
         }
+        assert!(names.contains(&<&'static str>::from(kind)), "{kind:?}");
         assert_eq!(bincode::serialize(&kind).unwrap(), bytes, "{kind:?}");
         assert_eq!(bincode::deserialize::<RawEventKind>(&bytes).unwrap(), kind);
     }
 
     // These defaults are operator-defined log kinds, not fixed endpoint kinds.
-    for name in ["journald", "auditd", "windows_event_log", "amsi", "etw"] {
+    for name in [
+        "journald",
+        "auditd",
+        "windows_event_log",
+        "amsi",
+        "etw",
+        "macos_process_exec",
+        "macos_process_exit",
+        "macos_file",
+        "macos_network",
+        "macos_event",
+    ] {
         assert!(RawEventKind::from_str(name).is_err(), "{name}");
     }
 }

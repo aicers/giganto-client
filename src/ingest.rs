@@ -4,6 +4,7 @@ pub mod endpoint;
 pub mod endpoint_verdict;
 pub mod host_state;
 pub mod log;
+pub mod macos;
 pub mod netflow;
 pub mod network;
 pub mod packet_source;

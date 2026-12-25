@@ -218,7 +218,7 @@ fn join<T: Display>(items: &[T], separator: &str) -> String {
 
 /// Formats an optional list column of an endpoint log, or `-` when the list
 /// is absent or empty.
-fn log_list_or_default<T: Display>(items: Option<&[T]>) -> String {
+pub(super) fn log_list_or_default<T: Display>(items: Option<&[T]>) -> String {
     match items {
         Some(items) if !items.is_empty() => join(items, LOG_LIST_SEPARATOR),
         _ => "-".to_string(),
@@ -226,7 +226,7 @@ fn log_list_or_default<T: Display>(items: Option<&[T]>) -> String {
 }
 
 /// Formats an optional string column, or `-` when it is absent or empty.
-fn optional_str_or_default(value: Option<&str>) -> String {
+pub(super) fn optional_str_or_default(value: Option<&str>) -> String {
     sanitize_csv_field(value.unwrap_or_default())
 }
 
