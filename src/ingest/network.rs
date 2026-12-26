@@ -1284,6 +1284,35 @@ impl ResponseRangeData for DceRpc {
 
 /// The record of an FTP connection, or of one part of it.
 ///
+/// # Login attempts
+///
+/// `logins` lists attempts in the order in which they began. An attempt begins
+/// with `USER`, or with `PASS` while no attempt is open (then its user is empty).
+/// It ends with a reply accepting or refusing it, or without a reply, for
+/// example when another `USER` arrives first. Writing the last part before a
+/// rest or the end of the connection also ends an open attempt without a reply.
+///
+/// [`FtpLogin::reply_code`] carries the ending reply's code as sent. Codes
+/// `100`–`199` and `300`–`399` (such as `331`), and replies to other commands,
+/// do not end an attempt. A code `200`–`299` means acceptance; `400` or higher
+/// means non-acceptance, whatever the reason. An empty code means no ending
+/// reply was seen, so the result is unknown. A login attempt never carries a
+/// password; `password` keeps its existing meaning.
+///
+/// `omitted_logins` counts attempts left out of this part only. Listed attempts
+/// keep their order, but missing ones can lie before, between or after them.
+/// Unlike other `omitted_` counts, these are not necessarily missing at the end:
+/// the producer chooses which attempts to keep and supplies the count; the
+/// crate neither computes nor validates it. An empty list with a count of 0
+/// means no attempt was seen or the producer does not record them, not that
+/// nobody logged in.
+///
+/// # Text form
+///
+/// The `logins` and `omitted_logins` columns follow `part` and precede the three
+/// `origin` columns (starting with `input_port`). Earlier columns keep their
+/// positions and forms. See [`FtpLogin`] for how to read the `logins` column.
+///
 /// # Parts of a connection
 ///
 /// A connection has one record, with `part` 1, unless the producer writes it in
@@ -1306,6 +1335,8 @@ impl ResponseRangeData for DceRpc {
 /// - Every command is in exactly one part, and the parts keep the order of the
 ///   commands. A command is listed with what was known when its part was written,
 ///   and its `time` can lie before the `start_time` of the part.
+/// - Every login attempt belongs to exactly one part: the one being recorded
+///   when it ended. Its `time` can lie before that part's `start_time`.
 /// - `user` and `password` are the last ones sent during the part, each empty if
 ///   none was, so either can be filled alone. A login is therefore not repeated
 ///   in the parts after it. [`FtpCommand::user`] still names the user of a
@@ -1365,8 +1396,63 @@ pub struct Ftp {
     ///
     /// Unknown value: `1`.
     pub part: u32,
+    /// The login attempts in the order in which they began; see
+    /// [Login attempts](#login-attempts) and [`FtpLogin`].
+    ///
+    /// Unknown value: empty.
+    pub logins: Vec<FtpLogin>,
+    /// The number of attempts left out of this part. Missing attempts can lie
+    /// anywhere in the list; the producer supplies this count without validation.
+    ///
+    /// Unknown value: `0`.
+    pub omitted_logins: u64,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
+}
+
+/// An FTP login attempt, with its user name and ending reply code, never a password.
+///
+/// An attempt begins with `USER`, or with `PASS` while none is open (with an
+/// empty user). It ends with a reply accepting or refusing it, or without one,
+/// for example when another `USER` arrives first. Writing the last part before
+/// a rest or the connection's end also ends an open attempt without a reply.
+/// Replies `100`–`199` and `300`–`399`, such as `331`, and replies to other
+/// commands do not end it. Codes `200`–`299` mean acceptance; `400` or higher
+/// mean non-acceptance, whatever the reason. Without an ending reply, the code
+/// is empty and the result unknown. [`Ftp::password`] keeps its existing meaning.
+///
+/// Each attempt belongs to the part being recorded when it ended; its `time`
+/// can precede that part's `start_time`. See [`Ftp`] for the parts and omission
+/// rules, including missing attempts anywhere in the list and why an empty list
+/// does not mean nobody logged in.
+///
+/// # Text form
+///
+/// The `logins` column of [`Ftp`] joins attempts with `,`, each as
+/// `(time,user,reply_code)`. An empty list is `-`. `time` has the same form as
+/// [`FtpCommand::time`]. An empty string is `-`; tabs and line breaks become spaces.
+///
+/// In both `user` and `reply_code`, `%` is written as `%25`, `,` as `%2C`, `(`
+/// as `%28` and `)` as `%29`, as for [`FtpCommand::user`]. To read a nonempty
+/// column, remove the outer parentheses, split on `),(` and each attempt on
+/// `,`, then reverse the escaping in one pass, or replace `%25` last. Treat
+/// `-` string elements as unknown (empty). The escaping applies only to text;
+/// fields and bincode carry the original values.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct FtpLogin {
+    /// The time of the command that began the attempt, in nanoseconds since
+    /// the Unix epoch (UTC).
+    ///
+    /// Unknown value: `0`.
+    pub time: i64,
+    /// The user name sent, whether or not the server accepted it.
+    ///
+    /// Unknown value: empty.
+    pub user: String,
+    /// The ending reply's code as sent, such as `230` or `530`.
+    ///
+    /// Unknown value: empty; the result is then unknown.
+    pub reply_code: String,
 }
 
 /// An FTP command with its reply and the file it transferred.
@@ -1423,7 +1509,7 @@ impl Display for Ftp {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1439,12 +1525,14 @@ impl Display for Ftp {
             sanitize_csv_field(&self.password),
             vec_to_string_or_default(&self.commands),
             self.part,
+            vec_to_string_or_default(&self.logins),
+            self.omitted_logins,
             self.origin,
         )
     }
 }
 
-/// Formats a string element of the FTP command list, percent-encoding the
+/// Formats a string element of the FTP command or login list, percent-encoding the
 /// characters that delimit the list and `%` itself.
 fn escape_ftp_element(value: &str) -> String {
     let mut escaped = String::with_capacity(value.len());
@@ -1480,6 +1568,19 @@ impl Display for FtpCommand {
             convert_time_format(self.time),
             sanitize_csv_field(&self.file_sha256),
             escape_ftp_element(&self.user),
+        )
+    }
+}
+
+/// Writes one parenthesized attempt in the form described on [`FtpLogin`].
+impl Display for FtpLogin {
+    fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "({},{},{})",
+            convert_time_format(self.time),
+            escape_ftp_element(&self.user),
+            escape_ftp_element(&self.reply_code),
         )
     }
 }
@@ -3949,6 +4050,8 @@ mod tests {
                     user: "ftp_user".to_string(),
                 }],
                 part: 2,
+                logins: vec![],
+                omitted_logins: 0,
                 origin: origin(),
             }
         }
@@ -4337,7 +4440,7 @@ mod tests {
             fixtures::kerberos() => 25,
             fixtures::ssh() => 24,
             fixtures::dcerpc() => 15,
-            fixtures::ftp() => 15,
+            fixtures::ftp() => 17,
             fixtures::mqtt() => 18,
             fixtures::ldap() => 20,
             fixtures::tls() => 33,
@@ -5678,7 +5781,7 @@ mod tests {
         let ftp = fixtures::ftp();
 
         let fields = response_fields(&ftp, 6_000, "ftp-sensor");
-        assert_eq!(fields.len(), 20);
+        assert_eq!(fields.len(), 22);
         assert_eq!(fields[1], "ftp-sensor");
         assert_eq!(fields[13], "ftp_user");
         assert_eq!(fields[14], "ftp_pass");
@@ -6497,8 +6600,8 @@ mod tests {
         };
 
         let fields = display_fields(&ftp);
-        assert_eq!(fields.len(), 18);
-        assert_placeholder_fields(&fields, &[11, 12, 13]);
+        assert_eq!(fields.len(), 20);
+        assert_placeholder_fields(&fields, &[11, 12, 13, 15]);
     }
 
     #[test]
@@ -6929,9 +7032,9 @@ mod tests {
         fixtures::ftp().commands.remove(0)
     }
 
-    /// Splits a `commands` column into the elements of each command, as its
+    /// Splits a `commands` or `logins` column into its elements, as the
     /// documentation tells readers to.
-    fn split_ftp_commands(column: &str) -> Vec<Vec<&str>> {
+    fn split_ftp_list(column: &str) -> Vec<Vec<&str>> {
         column
             .strip_prefix('(')
             .unwrap()
@@ -6990,12 +7093,13 @@ mod tests {
                 format!("{filled_text},{unknown_text}"),
             ),
         ] {
-            let new_fields = bincode::serialize(&(&commands, 2_u32)).unwrap();
+            let new_fields =
+                bincode::serialize(&(&commands, 2_u32, Vec::<FtpLogin>::new(), 0_u64)).unwrap();
             let ftp = Ftp {
                 commands,
                 ..fixtures::ftp()
             };
-            assert_new_fields(&ftp, &new_fields, prefix, &[&column, "2"]);
+            assert_new_fields(&ftp, &new_fields, prefix, &[&column, "2", "-", "0"]);
         }
     }
 
@@ -7039,8 +7143,8 @@ mod tests {
                 ..fixtures::ftp()
             };
             let fields = display_fields(&ftp);
-            assert_eq!(fields.len(), 18);
-            let split = split_ftp_commands(&fields[13]);
+            assert_eq!(fields.len(), 20);
+            let split = split_ftp_list(&fields[13]);
             assert_eq!(split.len(), ftp.commands.len());
             for (elements, command) in split.iter().zip(&ftp.commands) {
                 assert_eq!(elements.len(), 13);
@@ -7071,7 +7175,7 @@ mod tests {
 
         let escaped = "a%25%2C%28b%29   %252C";
         let text = command.to_string();
-        let split = split_ftp_commands(&text);
+        let split = split_ftp_list(&text);
         let elements = split.first().unwrap();
         for index in [2, 7, 12] {
             assert_eq!(elements[index], escaped);
@@ -7082,6 +7186,145 @@ mod tests {
         let raw = bincode::serialize(value).unwrap();
         let raw_count = bytes.windows(raw.len()).filter(|w| *w == raw).count();
         assert_eq!(raw_count, 3);
+    }
+
+    #[test]
+    fn test_ftp_logins_bincode_and_display() {
+        let existing = format!(
+            "203.0.113.10\t21\t203.0.113.11\t21\t6\t1970-01-01T00:00:00.000006+00:00\t\
+             30\t7\t8\t700\t800\tftp_user\tftp_pass\t{}\t2",
+            ftp_command()
+        );
+        let attempts = vec![
+            FtpLogin {
+                time: 1_000,
+                user: "alice".to_string(),
+                reply_code: "230".to_string(),
+            },
+            FtpLogin {
+                time: 2_000,
+                user: String::new(),
+                reply_code: "530".to_string(),
+            },
+            FtpLogin {
+                time: 3_000,
+                user: "bob".to_string(),
+                reply_code: String::new(),
+            },
+            FtpLogin {
+                time: 0,
+                user: String::new(),
+                reply_code: String::new(),
+            },
+        ];
+        let columns = [
+            "(1970-01-01T00:00:00.000001+00:00,alice,230)",
+            "(1970-01-01T00:00:00.000002+00:00,-,530)",
+            "(1970-01-01T00:00:00.000003+00:00,bob,-)",
+            "(1970-01-01T00:00:00+00:00,-,-)",
+        ];
+        for (logins, column) in std::iter::once((vec![], "-".to_string()))
+            .chain(
+                attempts
+                    .iter()
+                    .zip(columns)
+                    .map(|(login, text)| (vec![login.clone()], text.to_string())),
+            )
+            .chain(std::iter::once((attempts.clone(), columns.join(","))))
+        {
+            for (omitted_logins, count) in [(0, "0"), (3, "3"), MAX_COUNT] {
+                let ftp = Ftp {
+                    logins: logins.clone(),
+                    omitted_logins,
+                    ..fixtures::ftp()
+                };
+                let new_fields = bincode::serialize(&(&ftp.logins, ftp.omitted_logins)).unwrap();
+                assert_new_fields(&ftp, &new_fields, &existing, &[&column, count]);
+                let fields = display_fields(&ftp);
+                assert_eq!(fields.len(), 20);
+                assert_field_values(
+                    &fields,
+                    &[(14, "2"), (15, &column), (16, count), (17, "0000:3b:00.0")],
+                );
+            }
+        }
+        // Check the attempt's wire field order independently of its round trip.
+        for login in attempts {
+            assert_eq!(
+                bincode::serialize(&login).unwrap(),
+                bincode::serialize(&(login.time, &login.user, &login.reply_code)).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn test_ftp_login_list_is_split_and_unescaped() {
+        const VALUES: [&str; 9] = [
+            ",",
+            "(",
+            ")",
+            "),(",
+            "%",
+            "%2C",
+            "%252C%28%29%25",
+            "(a),(b,c) 100%, 한글",
+            "",
+        ];
+        let mut logins = Vec::new();
+        for value in VALUES {
+            for (user, reply_code) in [(value, "230"), ("alice", value), (value, value)] {
+                logins.push(FtpLogin {
+                    time: 1_000,
+                    user: user.to_string(),
+                    reply_code: reply_code.to_string(),
+                });
+            }
+        }
+        let mut lists: Vec<_> = logins.iter().map(|login| vec![login.clone()]).collect();
+        lists.push(logins);
+        for logins in lists {
+            let ftp = Ftp {
+                logins,
+                ..fixtures::ftp()
+            };
+            let fields = display_fields(&ftp);
+            assert_eq!(fields.len(), 20);
+            let split = split_ftp_list(&fields[15]);
+            assert_eq!(split.len(), ftp.logins.len());
+            for (elements, login) in split.iter().zip(&ftp.logins) {
+                assert_eq!(elements.len(), 3);
+                assert_eq!(elements[0], fmt_time(login.time));
+                for (element, original) in elements
+                    .iter()
+                    .skip(1)
+                    .zip([&login.user, &login.reply_code])
+                {
+                    let decoded = unescape_ftp_element(element);
+                    let decoded = if decoded == "-" { "" } else { &decoded };
+                    assert_eq!(decoded, original);
+                }
+            }
+            let bytes = bincode::serialize(&ftp).unwrap();
+            assert_eq!(bincode::deserialize::<Ftp>(&bytes).unwrap(), ftp);
+        }
+    }
+
+    #[test]
+    fn test_ftp_login_escapes_the_text_form_only() {
+        let value = "a%,(b)\t\r\n%2C";
+        let login = FtpLogin {
+            time: 0,
+            user: value.to_string(),
+            reply_code: value.to_string(),
+        };
+        assert_eq!(
+            login.to_string(),
+            "(1970-01-01T00:00:00+00:00,a%25%2C%28b%29   %252C,a%25%2C%28b%29   %252C)"
+        );
+        let bytes = bincode::serialize(&login).unwrap();
+        assert_eq!(bincode::deserialize::<FtpLogin>(&bytes).unwrap(), login);
+        let raw = bincode::serialize(value).unwrap();
+        assert_eq!(bytes.windows(raw.len()).filter(|w| *w == raw).count(), 2);
     }
 
     /// The largest value of a count and its column.
@@ -7102,8 +7345,8 @@ mod tests {
                 part,
                 ..fixtures::ftp()
             };
-            let new_fields = bincode::serialize(&part).unwrap();
-            assert_new_fields(&ftp, &new_fields, &existing, &[column]);
+            let new_fields = bincode::serialize(&(part, &ftp.logins, ftp.omitted_logins)).unwrap();
+            assert_new_fields(&ftp, &new_fields, &existing, &[column, "-", "0"]);
         }
     }
 
