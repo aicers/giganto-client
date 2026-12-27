@@ -914,9 +914,10 @@ pub struct Ntlm {
     ///
     /// The text depends on the protocol that carried the authentication:
     ///
-    /// - HTTP: the status code and reason phrase, such as `401 Unauthorized`.
-    ///   Only the answer to the final message is recorded, and only a status of
-    ///   401, 407 or 2xx.
+    /// - HTTP: the status code and reason phrase of a refusal, `401` or `407`,
+    ///   such as `401 Unauthorized`. Only the answer to the final message
+    ///   counts, and an interim response (1xx) isn't an answer. After any other
+    ///   final response no record is emitted.
     /// - LDAP: the result code of the bind response in decimal, followed by `:`
     ///   and the diagnostic message unless that is empty, such as
     ///   `49:invalid creds`.
@@ -929,7 +930,10 @@ pub struct Ntlm {
     /// the text can be that of an earlier step, such as
     /// `GSS API/SPNEGO Incomplete` or `14` (SASL bind in progress).
     ///
-    /// Empty when no answer was recorded.
+    /// Empty when no answer was recorded, which in HTTP means that no answer to
+    /// the final message was seen. It doesn't mean that the login failed.
+    /// Records that earlier producers wrote for HTTP can also have an empty text
+    /// where the server answered with another status.
     pub success: String,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
