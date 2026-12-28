@@ -1172,6 +1172,16 @@ impl ResponseRangeData for Ssh {
     }
 }
 
+/// A record of DCE/RPC over TCP or of one part of an open SMB named pipe.
+///
+/// Inside SMB there is a record for each open pipe, not for each connection;
+/// one pipe can have several records. Context IDs are valid only within that
+/// pipe. Later records repeat accepted contexts and contexts whose response
+/// was not seen, but do not repeat operations in `request`.
+///
+/// In a pipe record, addresses and ports are those of the SMB connection, the
+/// four packet and byte counts are 0, and `start_time` and `duration` cover
+/// the first to the last DCE/RPC message in the record.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct DceRpc {
     pub orig_addr: IpAddr,
@@ -1180,9 +1190,11 @@ pub struct DceRpc {
     pub resp_port: u16,
     pub proto: u8,
     /// The time the session started, in nanoseconds since the Unix epoch (UTC).
+    /// In an SMB pipe, the time of the first DCE/RPC message in this record.
     pub start_time: i64,
     /// The time from `start_time` to the last packet of the connection, in
-    /// nanoseconds.
+    /// nanoseconds. In an SMB pipe, ends at the last DCE/RPC message in this
+    /// record instead.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -1218,6 +1230,25 @@ pub struct DceRpc {
     ///
     /// Unknown value: `0`.
     pub omitted_requests: u64,
+    /// The SMB named pipe name as given in the open request; it can include a
+    /// host name.
+    ///
+    /// Unknown value: empty, also when the pipe open was not seen. Empty for TCP.
+    pub pipe: String,
+    /// The SMB session that opened the pipe, as in [`Smb::session_id`].
+    ///
+    /// Unknown value: `0`. Also `0` for TCP.
+    pub session_id: u64,
+    /// The SMB2 file ID of the pipe, as in [`Smb::fid`], as the 16 bytes in
+    /// the packet.
+    ///
+    /// A nonzero ID marks traffic inside a pipe even when `pipe` is empty.
+    /// Unknown value: all 0. Also all 0 for TCP.
+    pub fid: [u8; 16],
+    /// The SMB server GUID, as in [`Smb::server_guid`].
+    ///
+    /// Unknown value: all 0, also when negotiation was not seen. All 0 for TCP.
+    pub server_guid: [u8; 16],
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -1228,9 +1259,13 @@ pub struct DceRpcContext {
     pub abstract_syntax: u128,
     pub abstract_major: u16,
     pub abstract_minor: u16,
+    /// The accepted transfer syntax; 0 when the response was not seen, for
+    /// both TCP and SMB pipes.
     pub transfer_syntax: u128,
     pub transfer_major: u16,
     pub transfer_minor: u16,
+    /// The context acceptance result; 0 when the response was not seen, for
+    /// both TCP and SMB pipes.
     pub acceptance: u16,
     pub reason: u16,
 }
@@ -1239,7 +1274,7 @@ impl Display for DceRpc {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -1255,6 +1290,10 @@ impl Display for DceRpc {
             vec_to_string_or_default(&self.request),
             self.omitted_contexts,
             self.omitted_requests,
+            sanitize_csv_field(&self.pipe),
+            self.session_id,
+            bytes_to_hex(&self.fid),
+            bytes_to_hex(&self.server_guid),
             self.origin,
         )
     }
@@ -1870,30 +1909,34 @@ impl ResponseRangeData for Tls {
 /// For SMB2 and SMB3, there is one record for each session setup result, each
 /// tree connect and each open file, not one per read or write.
 ///
-/// - An open file is emitted when it is closed, and a failed open at once.
-/// - A file that stays open is emitted in parts: when the connection's [`Conn`]
-///   record ends, and when a new command arrives more than 5 minutes after the
-///   file's last record. From the second part on, `continued` is `true` and the
-///   byte counts cover only what followed the previous part. A file with no
-///   command since its last record is not emitted again.
+/// - A failed open is emitted at once. An open file can be emitted at close
+///   or earlier: after an accepted rename, deletion or shorter length, after
+///   existing content was overwritten, after a period without commands, at
+///   intervals while commands continue, when the connection's [`Conn`] record
+///   ends, and before the sensor forgets the file. The producer chooses when.
+/// - Following parts have `continued` set to `true`. A file whose last record
+///   was followed only by a close or refused commands is not emitted again.
 /// - Encrypted traffic is emitted once per connection and session, when its
 ///   first encrypted message is seen, with `encrypted` set to `true`.
 ///
-/// `start_time` and `duration` cover the first to the last command in the
-/// record.
+/// `start_time` and `duration` cover the first to the last command the producer
+/// reads in the record. Commands it passes over, such as queries, do not
+/// extend `duration`.
 ///
 /// # Later parts of an open file
 ///
 /// Later parts repeat `command` and the fields that describe the open
 /// (`status`, `path`, `service`, `file_name`, `desired_access`,
-/// `create_disposition` and `create_action`) as they were at the open, so that
-/// each record can be read on its own. A field the sensor no longer remembers
-/// has its unknown value. A resumed file has the values of the open that
-/// resumed it.
+/// `create_disposition`, `create_action`, `file_size`, `resource_type`,
+/// `create_time`, `access_time`, `write_time`, `change_time`, `create_options`
+/// and `file_attributes`) as they were at the open. A field the sensor no
+/// longer remembers has its unknown value. A resumed file has the values of
+/// the open that resumed it.
 ///
-/// `read_bytes`, `write_bytes`, `new_file_name` and `deleted` cover only the
-/// part itself. `new_file_name` and `deleted` therefore appear only in the part
-/// in which the accepting response arrived.
+/// `read_bytes`, `write_bytes`, `min_write_offset`, `set_file_size`,
+/// `rename_replaces`, `new_file_name` and `deleted` cover only the part itself.
+/// `new_file_name` and `deleted` therefore appear only in the part in which the
+/// accepting response arrived.
 ///
 /// # A file whose open is unknown
 ///
@@ -1901,7 +1944,15 @@ impl ResponseRangeData for Tls {
 /// is `true`, `command` is 5 (open) whatever command was seen first,
 /// `file_name`, `path` and `service` are empty, and `status` and
 /// `create_action` are `0xffff_ffff`. Such a file is emitted only if data was
-/// read or written, or a rename or deletion was accepted.
+/// read or written, or a rename, deletion or change of length was accepted.
+/// `file_size`, `resource_type`, `create_options` and `file_attributes` are 0,
+/// meaning unknown: the record can also describe a pipe or directory. It is
+/// `status` and `create_action`, not a zero `file_size`, that mark an unknown
+/// open.
+///
+/// An open whose request was seen but whose response was not has the same
+/// `status` and `create_action`, but `continued` is `false`, `fid` is all 0,
+/// and the name and other values are those of the request.
 ///
 /// # Encrypted traffic
 ///
@@ -1914,39 +1965,14 @@ impl ResponseRangeData for Tls {
 /// `path`, `service` and `file_name` are empty, and `file_size`,
 /// `resource_type`, `create_time`, `access_time`, `write_time` and
 /// `change_time` are 0. In all nine, this means "unknown, hidden by the
-/// encryption", not "empty" or "zero".
+/// encryption", not "empty" or "zero". Compression that covers the command
+/// header has the same record form, with `encrypted` also `true`.
 ///
-/// # Joining records
-///
-/// One session can use several TCP connections, and several addresses when a
-/// host has several interfaces, so ports and addresses are not part of the key.
-///
-/// A record with `continued` `true` is joined to an earlier record by the first
-/// of these rules that finds one, and is not joined if neither does:
-///
-/// 1. **The same open file.** The record belongs to the nearest earlier record,
-///    by `start_time`, with the same `server_guid`, `session_id` and `fid`,
-///    unless a session setup that created a new session (`continued` `false`,
-///    or a non-zero `previous_session_id`) with the same `server_guid` and
-///    `session_id` lies between them.
-/// 2. **A file resumed after a lost connection.** Such a file has a new
-///    `session_id`, and only the first 8 bytes of `fid` stay the same. The
-///    nearest earlier session setup of the new session with a non-zero
-///    `previous_session_id` leads to the old session. In that session, the
-///    nearest earlier record whose `fid` has the same first 8 bytes is the same
-///    file. If there is none, the search goes on to the session before it.
-///
-/// An open with `continued` `false` always starts a new file. A record whose
-/// `fid` is all 0, such as a failed open, is never joined.
-///
-/// `path` and `service` of an open file are empty when the tree connect was on
-/// another connection. The nearest earlier tree connect record with the same
-/// `server_guid`, `session_id` and `tree_id` has them.
-///
-/// When `server_guid` is unknown in either record, both addresses must match
-/// instead, in either order. This applies to every comparison above, including
-/// those with session setup and tree connect records. `session_id` and `fid`
-/// alone are not enough, because servers number independently.
+/// Encrypted traffic and SMB1 records have the unknown values in
+/// `min_write_offset`, `set_file_size`, `rename_replaces`, `create_options`,
+/// `file_attributes` and `server_flags`.
+// The wire format carries these independent flags as separate booleans.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Smb {
     pub orig_addr: IpAddr,
@@ -1957,7 +1983,8 @@ pub struct Smb {
     /// The time of the first command in the record, in nanoseconds.
     pub start_time: i64,
     /// The time from the first to the last command in the record, in
-    /// nanoseconds.
+    /// nanoseconds. Ends at the last command the producer reads; commands it
+    /// passes over, such as queries, do not extend it.
     pub duration: i64,
     pub orig_pkts: u64,
     pub resp_pkts: u64,
@@ -1984,21 +2011,32 @@ pub struct Smb {
     pub service: String,
     /// The name of the file in the open request.
     ///
+    /// With `FILE_OPEN_BY_FILE_ID` (`0x2000`) in `create_options`, this is `#`
+    /// followed by the bytes supplied instead of the name, in packet order,
+    /// in lowercase hexadecimal.
+    ///
     /// Empty when `encrypted` is `true`, meaning unknown; see
     /// [Encrypted traffic](#encrypted-traffic).
     pub file_name: String,
     /// The size of the file in bytes, as reported by the open response.
     ///
-    /// `0` when `encrypted` is `true`, meaning unknown; see
-    /// [Encrypted traffic](#encrypted-traffic).
+    /// `0` when the open is unknown or `encrypted` is `true`, meaning unknown;
+    /// see [Encrypted traffic](#encrypted-traffic).
     pub file_size: u64,
     /// The type of the opened resource, as reported by the open response: 0
     /// file or directory, 1 byte mode pipe, 2 message mode pipe, 3 printer.
+    /// SMB2 and SMB3 open responses do not report it: it follows the share
+    /// type, 0 for disk or unknown share, 2 for pipe, 3 for printer.
+    /// It is 0, meaning unknown, when the open is unknown.
     ///
     /// `0` when `encrypted` is `true`, meaning unknown; see
     /// [Encrypted traffic](#encrypted-traffic).
     pub resource_type: u16,
     /// The SMB2 file ID, as the 16 bytes in the packet.
+    ///
+    /// Servers number file IDs independently, so a file ID is not unique
+    /// across servers. When a file resumes after a lost connection, only the
+    /// first 8 bytes stay the same.
     ///
     /// An SMB1 file ID takes the first 2 bytes, also as in the packet
     /// (little-endian), and the rest are 0.
@@ -2033,6 +2071,9 @@ pub struct Smb {
     pub change_time: i64,
     /// The negotiated dialect. `0x0001` for SMB1.
     ///
+    /// `0x02ff` when headers show SMB2 or SMB3 but negotiation was not seen or
+    /// is no longer remembered. `0` means not even that is known.
+    ///
     /// Unknown value: `0`.
     pub dialect: u16,
     /// The NT status of the final response to the command that started the
@@ -2042,6 +2083,10 @@ pub struct Smb {
     /// Unknown value: `0xffff_ffff`.
     pub status: u32,
     /// The session ID. The UID in SMB1.
+    ///
+    /// Servers number sessions independently, so a session ID is not unique
+    /// across servers. A file resumed after a lost connection has a new
+    /// session ID.
     ///
     /// Unknown value: `0`.
     pub session_id: u64,
@@ -2074,16 +2119,21 @@ pub struct Smb {
     /// Unknown value: `0xffff_ffff`.
     pub create_action: u32,
     /// The bytes read from the file during this record, including data received
-    /// through a named pipe.
+    /// through a named pipe. Only successful server responses count; refused
+    /// requests and requests whose response was not seen do not count.
     ///
     /// Unknown value: `0`.
     pub read_bytes: u64,
     /// The bytes written to the file during this record, including data sent
-    /// through a named pipe and data copied into it inside the server.
+    /// through a named pipe and data copied or cloned into it inside the
+    /// server. Zeroed ranges do not count. Only successful server responses
+    /// count; refused requests and requests whose response was not seen do not.
     ///
     /// Unknown value: `0`.
     pub write_bytes: u64,
-    /// The new name, if the server accepted a rename during this record.
+    /// The last new name, if the server accepted one or more renames during
+    /// this record. A hard link requested with replacement of an existing file
+    /// is recorded like a rename.
     ///
     /// Unknown value: empty.
     pub new_file_name: String,
@@ -2092,23 +2142,26 @@ pub struct Smb {
     ///
     /// Unknown value: `false`.
     pub deleted: bool,
-    /// Whether SMB3 encryption hides the content.
+    /// Whether SMB3 encryption or compression covering the command header
+    /// hides the content.
     ///
     /// Unknown value: `false`.
     pub encrypted: bool,
-    /// Whether this record does not start something new. When `true`, the
-    /// record must not be counted as a newly opened file or a new logon.
+    /// Whether this record does not start something new.
     ///
     /// For a file, it is `true` when an earlier record covers the open, when the
     /// server accepted an open that resumes a file after a lost connection, or
     /// when the sensor did not see the open or no longer remembers it.
     ///
-    /// For a session setup, it is `true` when the setup adds a connection to an
-    /// existing session, replaces a lost session, or authenticates a session
-    /// again. This is taken from its first request: the binding flag, a non-zero
-    /// previous session ID, or a session ID that is already set (authenticating
-    /// again). The second NTLM request always carries a session ID, so it does
-    /// not count.
+    /// For a session setup, `true` means this is not a new successful logon;
+    /// `false` does not mean that the logon succeeded. It is `true` when the
+    /// setup adds a connection to an existing session, replaces a lost session,
+    /// or authenticates a session again. This is taken from its first request:
+    /// the binding flag, a non-zero previous session ID, or a session ID that is
+    /// already set (authenticating again). The second NTLM request always
+    /// carries a session ID, so it does not count. A refused session setup is
+    /// an attempt of its own regardless of `continued`, because this value
+    /// comes from the request.
     ///
     /// Unknown value: `false`.
     pub continued: bool,
@@ -2125,6 +2178,41 @@ pub struct Smb {
     ///
     /// Unknown value: all 0.
     pub server_guid: [u8; 16],
+    /// The lowest file offset written by accepted requests in this part.
+    ///
+    /// Server-side copies, zeroed ranges and cloned blocks count at the offset
+    /// they affect. Append requests (offset all bits set) are excluded. The
+    /// offset is recorded as seen even when the open is unknown. With a known
+    /// open, a value below `file_size` means existing content was overwritten.
+    ///
+    /// Unknown value: `u64::MAX`.
+    pub min_write_offset: u64,
+    /// The smallest file length set by accepted requests in this part, by
+    /// setting end of file or an allocation size that shortens the file.
+    ///
+    /// Unknown value: `u64::MAX`.
+    pub set_file_size: u64,
+    /// Whether the accepted rename in `new_file_name` requested replacement
+    /// of an existing file at the new name; it does not say that one existed.
+    /// Covers only this part.
+    ///
+    /// Unknown value: `false`.
+    pub rename_replaces: bool,
+    /// The create options requested by the open, such as directory, delete on
+    /// close, backup intent or open by file ID.
+    ///
+    /// Unknown value: `0`.
+    pub create_options: u32,
+    /// The file attributes reported by the open response, such as directory.
+    ///
+    /// Unknown value: `0`.
+    pub file_attributes: u32,
+    /// The response's `SessionFlags` in session setup records (guest,
+    /// anonymous, encryption required), or `ShareFlags` in tree connect
+    /// records. `0` in every other record.
+    ///
+    /// Unknown value: `0`, which is also a real value.
+    pub server_flags: u32,
     /// Where the traffic was captured.
     pub origin: CaptureOrigin,
 }
@@ -2133,7 +2221,7 @@ impl Display for Smb {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.orig_addr,
             self.orig_port,
             self.resp_addr,
@@ -2174,6 +2262,12 @@ impl Display for Smb {
             self.continued,
             self.previous_session_id,
             bytes_to_hex(&self.server_guid),
+            self.min_write_offset,
+            self.set_file_size,
+            self.rename_replaces,
+            self.create_options,
+            self.file_attributes,
+            self.server_flags,
             self.origin,
         )
     }
@@ -3938,6 +4032,10 @@ mod tests {
                 request: vec!["0:0".to_string()],
                 omitted_contexts: 3,
                 omitted_requests: 5,
+                pipe: String::new(),
+                session_id: 0,
+                fid: [0; 16],
+                server_guid: [0; 16],
                 origin: origin(),
             }
         }
@@ -4171,6 +4269,12 @@ mod tests {
                 continued: true,
                 previous_session_id: 0x0000_1c00_0000_0059,
                 server_guid: SERVER_GUID,
+                min_write_offset: u64::MAX,
+                set_file_size: u64::MAX,
+                rename_replaces: false,
+                create_options: 0,
+                file_attributes: 0,
+                server_flags: 0,
                 origin: origin(),
             }
         }
@@ -4443,12 +4547,12 @@ mod tests {
             fixtures::ntlm() => 16,
             fixtures::kerberos() => 25,
             fixtures::ssh() => 24,
-            fixtures::dcerpc() => 15,
+            fixtures::dcerpc() => 19,
             fixtures::ftp() => 17,
             fixtures::mqtt() => 18,
             fixtures::ldap() => 20,
             fixtures::tls() => 33,
-            fixtures::smb() => 39,
+            fixtures::smb() => 45,
             fixtures::nfs() => 14,
             fixtures::bootp() => 22,
             fixtures::dhcp(vec![]) => 42,
@@ -5739,7 +5843,7 @@ mod tests {
         let dcerpc = fixtures::dcerpc();
 
         let display = display_fields(&dcerpc);
-        assert_eq!(display.len(), 18);
+        assert_eq!(display.len(), 22);
         assert_field_values(
             &display,
             &[
@@ -5752,7 +5856,7 @@ mod tests {
         );
 
         let fields = response_fields(&dcerpc, 1000, "dcerpc-sensor");
-        assert_eq!(fields.len(), 20);
+        assert_eq!(fields.len(), 24);
         assert_field_values(
             &fields,
             &[
@@ -5776,7 +5880,7 @@ mod tests {
         };
 
         let fields = display_fields(&dcerpc);
-        assert_eq!(fields.len(), 18);
+        assert_eq!(fields.len(), 22);
         assert_field_values(&fields, &[(11, "-"), (12, "-")]);
     }
 
@@ -5898,7 +6002,7 @@ mod tests {
         let smb = fixtures::smb();
 
         let fields = response_fields(&smb, 10_000, "smb-sensor");
-        assert_eq!(fields.len(), 44);
+        assert_eq!(fields.len(), 50);
         assert_field_values(
             &fields,
             &[
@@ -5929,7 +6033,7 @@ mod tests {
         };
 
         let fields = display_fields(&smb);
-        assert_eq!(fields.len(), 42);
+        assert_eq!(fields.len(), 48);
         assert_placeholder_fields(&fields, &[12, 13, 14, 26, 27, 33]);
     }
 
@@ -6003,7 +6107,7 @@ mod tests {
         }
     }
 
-    const SMB_NEW_COLUMNS: [&str; 17] = [
+    const SMB_NEW_COLUMNS: [&str; 23] = [
         "785",
         "0",
         "30786325577825",
@@ -6021,6 +6125,12 @@ mod tests {
         "true",
         "30786325577817",
         "0abcdef0123456789abcdef012345678",
+        "18446744073709551615",
+        "18446744073709551615",
+        "false",
+        "0",
+        "0",
+        "0",
     ];
 
     /// The values `fixtures::smb` has between `change_time` and `origin`, in the
@@ -6033,6 +6143,7 @@ mod tests {
             (4_096_u64, 8_192_u64, "renamed.txt"),
             (true, false, true),
             (0x0000_1c00_0000_0059_u64, SERVER_GUID),
+            (u64::MAX, u64::MAX, false, 0_u32, 0_u32, 0_u32),
         )
     }
 
@@ -6065,6 +6176,7 @@ mod tests {
                 (0_u64, 0_u64, ""),
                 flags,
                 (0_u64, [0_u8; 16]),
+                (u64::MAX, u64::MAX, false, 0_u32, 0_u32, 0_u32),
             ))
             .unwrap();
             let [deleted, encrypted, continued] =
@@ -6087,8 +6199,161 @@ mod tests {
                 continued,
                 "0",
                 "00000000000000000000000000000000",
+                "18446744073709551615",
+                "18446744073709551615",
+                "false",
+                "0",
+                "0",
+                "0",
             ];
             assert_new_fields(&smb, &new_fields, existing, &columns);
+        }
+    }
+
+    #[test]
+    fn test_smb_write_open_and_server_fields() {
+        let existing = display_fields(&fixtures::smb())
+            .into_iter()
+            .take(39)
+            .collect::<Vec<_>>()
+            .join("\t");
+        // Distinct neighboring values pin both wire order and integer widths.
+        for (offset, size, replaces, options, attributes, flags, columns) in [
+            (
+                17_u64,
+                23_u64,
+                true,
+                31_u32,
+                37_u32,
+                41_u32,
+                ["17", "23", "true", "31", "37", "41"],
+            ),
+            (
+                u64::MAX,
+                u64::MAX,
+                false,
+                0,
+                0,
+                0,
+                [
+                    "18446744073709551615",
+                    "18446744073709551615",
+                    "false",
+                    "0",
+                    "0",
+                    "0",
+                ],
+            ),
+            (
+                u64::MAX,
+                u64::MAX,
+                true,
+                u32::MAX,
+                u32::MAX,
+                u32::MAX,
+                [
+                    "18446744073709551615",
+                    "18446744073709551615",
+                    "true",
+                    "4294967295",
+                    "4294967295",
+                    "4294967295",
+                ],
+            ),
+        ] {
+            let smb = Smb {
+                min_write_offset: offset,
+                set_file_size: size,
+                rename_replaces: replaces,
+                create_options: options,
+                file_attributes: attributes,
+                server_flags: flags,
+                ..fixtures::smb()
+            };
+            let wire =
+                bincode::serialize(&(offset, size, replaces, options, attributes, flags)).unwrap();
+            assert_new_fields(&smb, &wire, &existing, &columns);
+            let fields = display_fields(&smb);
+            assert_eq!(fields.len(), 48);
+            assert_eq!(fields.get(39..45).unwrap(), columns);
+            let response = response_fields(&smb, 1_000, "sensor");
+            assert_eq!(response.len(), 50);
+            assert_eq!(response.get(41..47).unwrap(), columns);
+        }
+    }
+
+    #[test]
+    fn test_dcerpc_named_pipe_fields() {
+        let existing = display_fields(&fixtures::dcerpc())
+            .into_iter()
+            .take(15)
+            .collect::<Vec<_>>()
+            .join("\t");
+        for (pipe, session_id, fid, server_guid, columns) in [
+            (
+                r"\\host\pipe\srvsvc",
+                43_u64,
+                [0x12_u8; 16],
+                [0xab_u8; 16],
+                [
+                    r"\\host\pipe\srvsvc",
+                    "43",
+                    "12121212121212121212121212121212",
+                    "abababababababababababababababab",
+                ],
+            ),
+            (
+                "",
+                0,
+                [0; 16],
+                [0; 16],
+                [
+                    "-",
+                    "0",
+                    "00000000000000000000000000000000",
+                    "00000000000000000000000000000000",
+                ],
+            ),
+            (
+                "",
+                u64::MAX,
+                [0xff; 16],
+                [0xff; 16],
+                [
+                    "-",
+                    "18446744073709551615",
+                    "ffffffffffffffffffffffffffffffff",
+                    "ffffffffffffffffffffffffffffffff",
+                ],
+            ),
+            (
+                "pipe\tname\r\n",
+                47,
+                [0x34; 16],
+                [0xcd; 16],
+                [
+                    "pipe name  ",
+                    "47",
+                    "34343434343434343434343434343434",
+                    "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+                ],
+            ),
+        ] {
+            let dcerpc = DceRpc {
+                pipe: pipe.to_string(),
+                session_id,
+                fid,
+                server_guid,
+                ..fixtures::dcerpc()
+            };
+            let wire = bincode::serialize(&(pipe, session_id, fid, server_guid)).unwrap();
+            assert_new_fields(&dcerpc, &wire, &existing, &columns);
+            let fields = display_fields(&dcerpc);
+            assert_eq!(fields.len(), 22);
+            assert_eq!(fields.get(15..19).unwrap(), columns);
+            let response = response_fields(&dcerpc, 1_000, "sensor");
+            assert_eq!(response.len(), 24);
+            assert_eq!(response.get(17..21).unwrap(), columns);
         }
     }
 
@@ -7386,8 +7651,22 @@ mod tests {
                 omitted_requests: requests.0,
                 ..fixtures::dcerpc()
             };
-            let new_fields = bincode::serialize(&(contexts.0, requests.0)).unwrap();
-            assert_new_fields(&dcerpc, &new_fields, existing, &[contexts.1, requests.1]);
+            let new_fields =
+                bincode::serialize(&(contexts.0, requests.0, "", 0_u64, [0_u8; 16], [0_u8; 16]))
+                    .unwrap();
+            assert_new_fields(
+                &dcerpc,
+                &new_fields,
+                existing,
+                &[
+                    contexts.1,
+                    requests.1,
+                    "-",
+                    "0",
+                    "00000000000000000000000000000000",
+                    "00000000000000000000000000000000",
+                ],
+            );
         }
     }
 
