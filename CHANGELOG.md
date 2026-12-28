@@ -4,6 +4,16 @@ This file documents recent notable changes to this project. The format of this
 file is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.44.0](https://github.com/aicers/giganto-client/compare/0.43.0...0.44.0) - 2026-12-28
+
+### Added
+
+- [**breaking**] add SMB overwrite, truncation, open and server flag fields and DCE/RPC pipe fields, and document early SMB records ([#407](https://github.com/aicers/giganto-client/pull/407))
+
+### Other
+
+- tell what an empty answer to an NTLM login over HTTP means ([#404](https://github.com/aicers/giganto-client/pull/404))
+
 ## [0.43.0](https://github.com/aicers/giganto-client/compare/0.42.0...0.43.0) - 2026-12-26
 
 ### Added
