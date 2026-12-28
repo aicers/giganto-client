@@ -1239,7 +1239,8 @@ pub struct DceRpc {
     ///
     /// Unknown value: `0`. Also `0` for TCP.
     pub session_id: u64,
-    /// The SMB2 file ID of the pipe, as the 16 bytes in the packet.
+    /// The SMB2 file ID of the pipe, as in [`Smb::fid`], as the 16 bytes in
+    /// the packet.
     ///
     /// A nonzero ID marks traffic inside a pipe even when `pipe` is empty.
     /// Unknown value: all 0. Also all 0 for TCP.
@@ -1929,14 +1930,13 @@ impl ResponseRangeData for Tls {
 /// `create_disposition`, `create_action`, `file_size`, `resource_type`,
 /// `create_time`, `access_time`, `write_time`, `change_time`, `create_options`
 /// and `file_attributes`) as they were at the open. A field the sensor no
-/// longer remembers
-/// has its unknown value. A resumed file has the values of the open that
-/// resumed it.
+/// longer remembers has its unknown value. A resumed file has the values of
+/// the open that resumed it.
 ///
 /// `read_bytes`, `write_bytes`, `min_write_offset`, `set_file_size`,
-/// `rename_replaces`, `new_file_name` and `deleted` cover only the
-/// part itself. `new_file_name` and `deleted` therefore appear only in the part
-/// in which the accepting response arrived.
+/// `rename_replaces`, `new_file_name` and `deleted` cover only the part itself.
+/// `new_file_name` and `deleted` therefore appear only in the part in which the
+/// accepting response arrived.
 ///
 /// # A file whose open is unknown
 ///
@@ -2034,6 +2034,10 @@ pub struct Smb {
     pub resource_type: u16,
     /// The SMB2 file ID, as the 16 bytes in the packet.
     ///
+    /// Servers number file IDs independently, so a file ID is not unique
+    /// across servers. When a file resumes after a lost connection, only the
+    /// first 8 bytes stay the same.
+    ///
     /// An SMB1 file ID takes the first 2 bytes, also as in the packet
     /// (little-endian), and the rest are 0.
     ///
@@ -2079,6 +2083,10 @@ pub struct Smb {
     /// Unknown value: `0xffff_ffff`.
     pub status: u32,
     /// The session ID. The UID in SMB1.
+    ///
+    /// Servers number sessions independently, so a session ID is not unique
+    /// across servers. A file resumed after a lost connection has a new
+    /// session ID.
     ///
     /// Unknown value: `0`.
     pub session_id: u64,
@@ -2139,20 +2147,21 @@ pub struct Smb {
     ///
     /// Unknown value: `false`.
     pub encrypted: bool,
-    /// Whether this record continues an earlier open or is not a new
-    /// successful logon.
+    /// Whether this record does not start something new.
     ///
     /// For a file, it is `true` when an earlier record covers the open, when the
     /// server accepted an open that resumes a file after a lost connection, or
     /// when the sensor did not see the open or no longer remembers it.
     ///
-    /// For a session setup, it is `true` when the setup adds a connection to an
-    /// existing session, replaces a lost session, or authenticates a session
-    /// again. This is taken from its first request: the binding flag, a non-zero
-    /// previous session ID, or a session ID that is already set (authenticating
-    /// again). The second NTLM request always carries a session ID, so it does
-    /// not count. A refused session setup is an attempt of its own regardless
-    /// of `continued`, because this value comes from the request.
+    /// For a session setup, `true` means this is not a new successful logon;
+    /// `false` does not mean that the logon succeeded. It is `true` when the
+    /// setup adds a connection to an existing session, replaces a lost session,
+    /// or authenticates a session again. This is taken from its first request:
+    /// the binding flag, a non-zero previous session ID, or a session ID that is
+    /// already set (authenticating again). The second NTLM request always
+    /// carries a session ID, so it does not count. A refused session setup is
+    /// an attempt of its own regardless of `continued`, because this value
+    /// comes from the request.
     ///
     /// Unknown value: `false`.
     pub continued: bool,
